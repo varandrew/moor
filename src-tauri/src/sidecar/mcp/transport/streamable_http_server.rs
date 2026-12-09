@@ -200,6 +200,13 @@ async fn handle_mcp_delete(state: Arc<AppState>, headers: &HeaderMap) -> Respons
 }
 
 async fn handle_mcp_post(state: Arc<AppState>, req: axum::extract::Request) -> Response {
+    let requested_profile_id = req.uri().query().and_then(|query| {
+        query.split('&').find_map(|pair| {
+            pair.strip_prefix("profile=")
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+    });
     let headers = req.headers().clone();
     let accept = headers
         .get(header::ACCEPT)
@@ -251,17 +258,19 @@ async fn handle_mcp_post(state: Arc<AppState>, req: axum::extract::Request) -> R
     };
 
     let method_name = raw_message.get("method").and_then(|m| m.as_str());
+    let mut session_profile_id = None;
     if method_name != Some("initialize") {
         if let Some(session_id) = headers
             .get(MCP_SESSION_ID_HEADER)
             .and_then(|v| v.to_str().ok())
         {
-            if !state
+            match state
                 .mcp_sessions
-                .validate_and_touch(session_id, session_idle_ttl(&state).await)
+                .validate_and_touch_context(session_id, session_idle_ttl(&state).await)
                 .await
             {
-                return StatusCode::NOT_FOUND.into_response();
+                Some(context) => session_profile_id = context.profile_id,
+                None => return StatusCode::NOT_FOUND.into_response(),
             }
         }
     }
@@ -289,7 +298,45 @@ async fn handle_mcp_post(state: Arc<AppState>, req: axum::extract::Request) -> R
 
     let (id, method, params) = parsed;
     let new_session_id = if method == "initialize" {
-        match state.mcp_sessions.create().await {
+        if let Some(profile_id) = requested_profile_id.as_deref() {
+            match crate::sidecar::db::profile_repo::ProfileRepository::new(&state.db)
+                .find_by_id(profile_id)
+            {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return build_post_response(
+                        jsonrpc::make_error(
+                            id,
+                            jsonrpc::INVALID_PARAMS,
+                            &format!("Unknown Profile: {profile_id}"),
+                        ),
+                        accepts_sse,
+                        None,
+                    );
+                }
+                Err(_) => {
+                    return build_post_response(
+                        jsonrpc::make_error(
+                            id,
+                            jsonrpc::INTERNAL_ERROR,
+                            "Unable to validate Profile",
+                        ),
+                        accepts_sse,
+                        None,
+                    );
+                }
+            }
+        }
+        let created = match requested_profile_id.clone() {
+            Some(profile_id) => {
+                state
+                    .mcp_sessions
+                    .create_with_profile(Some(profile_id))
+                    .await
+            }
+            None => state.mcp_sessions.create().await,
+        };
+        match created {
             Some(id) => Some(id),
             None => {
                 return (
@@ -309,14 +356,29 @@ async fn handle_mcp_post(state: Arc<AppState>, req: axum::extract::Request) -> R
         None
     };
 
-    let response = crate::sidecar::mcp::server::handle_request(
-        id,
-        &method,
-        params,
-        state.clone(),
-        agent_info.as_deref(),
-    )
-    .await;
+    let response = match session_profile_id.as_deref() {
+        Some(profile_id) => {
+            crate::sidecar::mcp::server::handle_request_with_profile(
+                id,
+                &method,
+                params,
+                state.clone(),
+                agent_info.as_deref(),
+                Some(profile_id),
+            )
+            .await
+        }
+        None => {
+            crate::sidecar::mcp::server::handle_request(
+                id,
+                &method,
+                params,
+                state.clone(),
+                agent_info.as_deref(),
+            )
+            .await
+        }
+    };
 
     build_post_response(response, accepts_sse, new_session_id.as_deref())
 }
@@ -544,6 +606,265 @@ mod tests {
             get_response.headers().get(header::CONTENT_TYPE).unwrap(),
             "text/event-stream"
         );
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    struct ProfileGateway {
+        data_dir: std::path::PathBuf,
+        db: Arc<crate::sidecar::db::Database>,
+        state: Arc<AppState>,
+        active_profile_id: String,
+        bound_profile_id: String,
+    }
+
+    impl Drop for ProfileGateway {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.data_dir);
+        }
+    }
+
+    async fn start_profile_gateway() -> ProfileGateway {
+        use crate::sidecar::db::profile_repo::ProfileRepository;
+        use crate::sidecar::db::server_repo::{ServerInsertInput, ServerRepository};
+        use crate::sidecar::db::Database;
+        use crate::sidecar::services::event_bus::EventBus;
+        use crate::sidecar::services::server_manager::ServerManager;
+
+        let data_dir = temp_data_dir("profile-binding");
+        std::fs::create_dir_all(&data_dir).expect("failed to create temp data dir");
+        let script = data_dir.join("fake-mcp-server.mjs");
+        std::fs::write(
+            &script,
+            r#"
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  const lines = buffer.split("\n");
+  buffer = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const request = JSON.parse(line);
+    if (request.id === undefined) continue;
+    let result = {};
+    if (request.method === "initialize") {
+      result = { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1.0.0" } };
+    } else if (request.method === "tools/list") {
+      result = { tools: ["alpha", "beta"].map((name) => ({ name, inputSchema: { type: "object" } })) };
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
+  }
+});
+"#,
+        )
+        .expect("failed to write fake MCP server");
+
+        let db = Arc::new(Database::open(&data_dir.join("moor.db")).expect("failed to open db"));
+        db.run_migrations().expect("failed to migrate");
+        crate::sidecar::services::settings::init_settings(db.as_ref(), &data_dir)
+            .expect("failed to initialize settings");
+        let profiles = ProfileRepository::new(&db);
+        profiles.seed_default().expect("failed to seed profile");
+        let active_profile_id = profiles.find_active_id().unwrap().unwrap();
+        let bound_profile_id = profiles.create("Bound").unwrap().id;
+        let server_id = uuid::Uuid::new_v4().to_string();
+        ServerRepository::new(&db)
+            .insert_one_with_id(
+                &server_id,
+                0,
+                &ServerInsertInput {
+                    name: "fake".into(),
+                    connection_type: "stdio".into(),
+                    command: Some("node".into()),
+                    args: Some(vec![script.to_string_lossy().to_string()]),
+                    url: None,
+                    env: None,
+                    headers: None,
+                    working_dir: None,
+                    auto_start: false,
+                },
+            )
+            .expect("failed to insert server");
+        profiles
+            .assign_to_active_profile(std::slice::from_ref(&server_id))
+            .expect("failed to assign active profile");
+        profiles
+            .upsert_profile_server(&bound_profile_id, &server_id, Some(true), None)
+            .expect("failed to assign bound profile");
+        profiles
+            .upsert_profile_server(
+                &active_profile_id,
+                &server_id,
+                None,
+                Some(&vec!["beta".into()]),
+            )
+            .unwrap();
+        profiles
+            .upsert_profile_server(
+                &bound_profile_id,
+                &server_id,
+                None,
+                Some(&vec!["alpha".into()]),
+            )
+            .unwrap();
+
+        let event_bus = Arc::new(EventBus::new(16));
+        let server_manager = Arc::new(ServerManager::new(db.clone(), event_bus.clone()));
+        server_manager.load_from_db().await;
+        server_manager
+            .start_server(&server_id)
+            .await
+            .expect("failed to start fake server");
+        let state = Arc::new(AppState {
+            db: db.clone(),
+            api_token: "test-token".to_string(),
+            version: "test".to_string(),
+            port: 19323,
+            mcp_sessions: Arc::new(
+                crate::sidecar::mcp::transport::mcp_session::McpSessionStore::new(),
+            ),
+            event_bus,
+            server_manager,
+        });
+        ProfileGateway {
+            data_dir,
+            db,
+            state,
+            active_profile_id,
+            bound_profile_id,
+        }
+    }
+
+    async fn initialize_session(app: &Router, uri: &str) -> String {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ACCEPT, "application/json")
+                    .body(Body::from(initialize_request_body()))
+                    .unwrap(),
+            )
+            .await
+            .expect("initialize should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+        response
+            .headers()
+            .get(MCP_SESSION_ID_HEADER)
+            .expect("initialize should return session id")
+            .to_str()
+            .expect("session id should be valid header")
+            .to_string()
+    }
+
+    async fn listed_tool_names(app: &Router, session_id: &str) -> Vec<String> {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ACCEPT, "application/json")
+                    .header(MCP_SESSION_ID_HEADER, session_id)
+                    .body(Body::from(
+                        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .expect("tools/list should succeed");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable");
+        let value: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON");
+        value["result"]["tools"]
+            .as_array()
+            .expect("tools should be an array")
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn bound_sessions_keep_their_profile_tool_lists_across_hot_swap() {
+        let gateway = start_profile_gateway().await;
+        let app = Router::new()
+            .route("/mcp", axum::routing::any(handle_mcp_request))
+            .with_state(gateway.state.clone());
+        let active_session =
+            initialize_session(&app, &format!("/mcp?profile={}", gateway.active_profile_id)).await;
+        let bound_session =
+            initialize_session(&app, &format!("/mcp?profile={}", gateway.bound_profile_id)).await;
+
+        assert_eq!(
+            listed_tool_names(&app, &active_session).await,
+            ["fake__alpha"]
+        );
+        assert_eq!(
+            listed_tool_names(&app, &bound_session).await,
+            ["fake__beta"]
+        );
+
+        crate::sidecar::db::profile_repo::ProfileRepository::new(&gateway.db)
+            .activate(&gateway.bound_profile_id)
+            .expect("failed to hot-swap profile");
+        assert_eq!(
+            listed_tool_names(&app, &active_session).await,
+            ["fake__alpha"]
+        );
+        assert_eq!(
+            listed_tool_names(&app, &bound_session).await,
+            ["fake__beta"]
+        );
+    }
+
+    #[tokio::test]
+    async fn unbound_session_follows_active_profile_hot_swap() {
+        let gateway = start_profile_gateway().await;
+        let app = Router::new()
+            .route("/mcp", axum::routing::any(handle_mcp_request))
+            .with_state(gateway.state.clone());
+        let session_id = initialize_session(&app, "/mcp").await;
+        assert_eq!(listed_tool_names(&app, &session_id).await, ["fake__alpha"]);
+
+        crate::sidecar::db::profile_repo::ProfileRepository::new(&gateway.db)
+            .activate(&gateway.bound_profile_id)
+            .expect("failed to hot-swap profile");
+        assert_eq!(listed_tool_names(&app, &session_id).await, ["fake__beta"]);
+    }
+
+    #[tokio::test]
+    async fn initialize_with_unknown_profile_is_rejected_without_a_session() {
+        let data_dir = temp_data_dir("unknown-profile");
+        let app = Router::new()
+            .route("/mcp", axum::routing::any(handle_mcp_request))
+            .with_state(test_state(data_dir.clone()));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mcp?profile=missing")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ACCEPT, "application/json")
+                    .body(Body::from(initialize_request_body()))
+                    .unwrap(),
+            )
+            .await
+            .expect("request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(MCP_SESSION_ID_HEADER).is_none());
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable");
+        let value: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON");
+        assert_eq!(value["error"]["code"], jsonrpc::INVALID_PARAMS);
+        assert_eq!(value["error"]["message"], "Unknown Profile: missing");
         let _ = std::fs::remove_dir_all(data_dir);
     }
 

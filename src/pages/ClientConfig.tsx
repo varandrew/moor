@@ -5,6 +5,13 @@ import { api } from "@/lib/api/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Tabs } from "@/components/ui/tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { CodeBlock } from "@/components/shared/CodeBlock";
 import { PageHeader } from "@/components/shared/PageHeader";
 import {
@@ -48,8 +55,14 @@ export const CLIENT_ICONS: Record<string, LucideIcon> = {
 export function ClientConfig() {
   const { t, text } = useTranslation();
   const [activeTab, setActiveTab] = useState("snippets");
+  const [selectedProfileId, setSelectedProfileId] = useState("active");
   const { profiles } = useProfiles();
   const activeProfile = profiles.find((profile) => profile.isActive);
+  const displayedProfile =
+    selectedProfileId === "active"
+      ? activeProfile
+      : profiles.find((profile) => profile.id === selectedProfileId);
+  const profileId = selectedProfileId === "active" ? undefined : selectedProfileId;
   const {
     data: snippets,
     isPending,
@@ -57,8 +70,8 @@ export function ClientConfig() {
     isFetching,
     refetch,
   } = useQuery<ClientSnippet[]>({
-    queryKey: importKeys.snippets(),
-    queryFn: () => api<ClientSnippet[]>(routes.import.snippets()),
+    queryKey: importKeys.snippets(profileId),
+    queryFn: () => api<ClientSnippet[]>(routes.import.snippets(profileId)),
   });
 
   const displaySnippets = snippets ?? [];
@@ -70,12 +83,27 @@ export function ClientConfig() {
         subtitle={t("Configure your AI agents to connect to Moor")}
       />
 
-      {activeProfile && (
-        <p className="font-body text-xs text-[var(--fg-45)]">
-          {t("Exposure mode")}:{" "}
-          {t(activeProfile.exposureMode === "curated" ? "Curated listing" : "Direct listing")}
-        </p>
-      )}
+      <div className="flex flex-wrap items-center gap-3">
+        <Select value={selectedProfileId} onValueChange={setSelectedProfileId}>
+          <SelectTrigger className="w-[240px]" aria-label={t("Profile")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="active">{t("Active Profile")}</SelectItem>
+            {profiles.map((profile) => (
+              <SelectItem key={profile.id} value={profile.id}>
+                {profile.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {displayedProfile && (
+          <p className="font-body text-xs text-[var(--fg-45)]">
+            {t("Exposure mode")}:{" "}
+            {t(displayedProfile.exposureMode === "curated" ? "Curated listing" : "Direct listing")}
+          </p>
+        )}
+      </div>
 
       <Tabs
         value={activeTab}

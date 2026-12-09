@@ -647,7 +647,18 @@ impl ServerManager {
     }
 
     pub(crate) async fn tool_exposure(&self) -> Result<ToolExposure, ToolCallError> {
-        let loaded = ToolCatalogService::load_active_profile(&self.db).map_err(|error| {
+        self.tool_exposure_for_profile(None).await
+    }
+
+    pub(crate) async fn tool_exposure_for_profile(
+        &self,
+        profile_id: Option<&str>,
+    ) -> Result<ToolExposure, ToolCallError> {
+        let loaded = match profile_id {
+            Some(profile_id) => ToolCatalogService::load_profile(&self.db, Some(profile_id)),
+            None => ToolCatalogService::load_active_profile(&self.db),
+        }
+        .map_err(|error| {
             tracing::error!(error = %error, "Failed to read tool exposure");
             ToolCallError::Execution("Unable to read tool exposure".into())
         })?;

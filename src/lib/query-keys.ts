@@ -25,5 +25,6 @@ export const logKeys = {
 };
 
 export const importKeys = {
-  snippets: () => ["import", "snippets"] as const,
+  snippets: (profileId?: string) =>
+    profileId ? (["import", "snippets", profileId] as const) : (["import", "snippets"] as const),
 };

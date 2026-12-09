@@ -13,6 +13,12 @@ const MAX_SESSIONS: usize = 128;
 struct SessionEntry {
     last_active: Instant,
     notify: broadcast::Sender<()>,
+    profile_id: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct McpSessionContext {
+    pub profile_id: Option<String>,
 }
 
 /// Tracks Streamable HTTP MCP sessions with idle-TTL expiry.
@@ -31,6 +37,10 @@ impl McpSessionStore {
 
     /// Creates a session; `None` means the store is at capacity.
     pub async fn create(&self) -> Option<String> {
+        self.create_with_profile(None).await
+    }
+
+    pub async fn create_with_profile(&self, profile_id: Option<String>) -> Option<String> {
         let mut sessions = self.sessions.write().await;
         if sessions.len() >= MAX_SESSIONS {
             return None;
@@ -42,6 +52,7 @@ impl McpSessionStore {
             SessionEntry {
                 last_active: Instant::now(),
                 notify,
+                profile_id,
             },
         );
         Some(id)
@@ -50,17 +61,29 @@ impl McpSessionStore {
     /// Returns true (refreshing liveness) when the session exists and has been
     /// idle for less than `ttl`; expired entries are dropped on sight.
     pub async fn validate_and_touch(&self, session_id: &str, ttl: Duration) -> bool {
+        self.validate_and_touch_context(session_id, ttl)
+            .await
+            .is_some()
+    }
+
+    pub async fn validate_and_touch_context(
+        &self,
+        session_id: &str,
+        ttl: Duration,
+    ) -> Option<McpSessionContext> {
         let mut sessions = self.sessions.write().await;
         match sessions.get_mut(session_id) {
             Some(entry) if entry.last_active.elapsed() <= ttl => {
                 entry.last_active = Instant::now();
-                true
+                Some(McpSessionContext {
+                    profile_id: entry.profile_id.clone(),
+                })
             }
             Some(_) => {
                 sessions.remove(session_id);
-                false
+                None
             }
-            None => false,
+            None => None,
         }
     }
 

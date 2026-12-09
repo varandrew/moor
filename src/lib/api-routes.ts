@@ -68,7 +68,7 @@ export const routes = {
     scan: () => "/api/import/scan",
     parse: () => "/api/import/parse",
     execute: () => "/api/import/execute",
-    snippets: () => "/api/import/snippets",
+    snippets: (profileId?: string) => withQuery("/api/import/snippets", { profile_id: profileId }),
     convert: () => "/api/import/convert",
   },
   events: () => "/api/events",

@@ -126,6 +126,7 @@ export const messages = {
   Running: "运行中",
   Stopped: "已停止",
   "Active Profile": "当前配置方案",
+  Profile: "配置方案",
   "Recent Activity": "最近活动",
   "View All": "查看全部",
   "No recent activity": "暂无活动",

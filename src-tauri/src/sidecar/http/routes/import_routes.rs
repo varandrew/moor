@@ -8,7 +8,7 @@ use crate::sidecar::http::AppState;
 use crate::sidecar::services::import_service;
 use crate::sidecar::services::server_service::ServerService;
 use axum::{
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Query, State},
     response::Json,
     routing::{get, post},
     Router,
@@ -89,9 +89,23 @@ async fn execute(
     ))
 }
 
-async fn snippets_handler(State(state): State<Arc<AppState>>) -> Result<Json<Value>, AppError> {
-    let base_url = format!("http://127.0.0.1:{}/mcp", state.port);
-    let result = snippets::generate_snippets(&base_url).map_err(AppError::internal)?;
+#[derive(Deserialize)]
+struct SnippetsQuery {
+    profile_id: Option<String>,
+}
+
+async fn snippets_handler(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<SnippetsQuery>,
+) -> Result<Json<Value>, AppError> {
+    let mut base_url = reqwest::Url::parse(&format!("http://127.0.0.1:{}/mcp", state.port))
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    if let Some(profile_id) = query.profile_id.filter(|id| !id.is_empty()) {
+        base_url
+            .query_pairs_mut()
+            .append_pair("profile", &profile_id);
+    }
+    let result = snippets::generate_snippets(base_url.as_str()).map_err(AppError::internal)?;
     Ok(Json(
         serde_json::to_value(result).map_err(|e| AppError::internal(e.to_string()))?,
     ))
@@ -223,7 +237,7 @@ mod tests {
         let state = test_state(data_dir.clone());
         let expected_host = format!("127.0.0.1:{}", state.port);
 
-        let Json(value) = snippets_handler(State(state))
+        let Json(value) = snippets_handler(State(state), Query(SnippetsQuery { profile_id: None }))
             .await
             .expect("snippets should succeed");
         let snippets = value.as_array().expect("snippets should be an array");
@@ -234,6 +248,52 @@ mod tests {
                 .contains(&expected_host)),
             "snippets should contain the runtime port {expected_host}"
         );
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[tokio::test]
+    async fn snippets_include_the_requested_profile_in_every_client_config() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+
+        let data_dir = temp_data_dir("snippets-profile");
+        let state = test_state(data_dir.clone());
+        let response = crate::sidecar::http::create_app(state)
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/import/snippets?profile_id=profile-123")
+                    .header("x-moor-token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("snippets request should succeed");
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable");
+        let value: Value = serde_json::from_slice(&body).expect("valid JSON");
+        let snippets = value.as_array().expect("snippets should be an array");
+        assert!(!snippets.is_empty());
+        for snippet in snippets {
+            assert!(
+                snippet["snippet"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("profile=profile-123"),
+                "snippet should select the requested Profile: {snippet}"
+            );
+            if let Some(command) = snippet["cliCommand"]
+                .as_str()
+                .filter(|command| command.contains("http"))
+            {
+                assert!(
+                    command.contains("profile=profile-123"),
+                    "CLI command should select the requested Profile: {command}"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(data_dir);
     }
 

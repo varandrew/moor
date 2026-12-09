@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { routes } from "./api-routes";
+import { importKeys } from "./query-keys";
 
 describe("api routes", () => {
   it("encodes dynamic path segments and tool query parameters", () => {
@@ -10,6 +11,16 @@ describe("api routes", () => {
     expect(routes.servers.tools("server/1", "profile&mode=all")).toBe(
       "/api/servers/server%2F1/tools?profile_id=profile%26mode%3Dall",
     );
+  });
+
+  it("encodes snippet Profile selection and isolates its cache entries", () => {
+    expect(routes.import.snippets()).toBe("/api/import/snippets");
+    expect(routes.import.snippets("profile&mode=all")).toBe(
+      "/api/import/snippets?profile_id=profile%26mode%3Dall",
+    );
+    expect(importKeys.snippets()).toEqual(["import", "snippets"]);
+    expect(importKeys.snippets("profile-a")).toEqual(["import", "snippets", "profile-a"]);
+    expect(importKeys.snippets("profile-b")).toEqual(["import", "snippets", "profile-b"]);
   });
 
   it("builds encoded logs query parameters from an object", () => {

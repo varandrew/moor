@@ -21,9 +21,20 @@ pub async fn handle_request(
     state: Arc<AppState>,
     agent_info: Option<&str>,
 ) -> serde_json::Value {
+    handle_request_with_profile(id, method, params, state, agent_info, None).await
+}
+
+pub async fn handle_request_with_profile(
+    id: jsonrpc::Id,
+    method: &str,
+    params: Option<serde_json::Value>,
+    state: Arc<AppState>,
+    agent_info: Option<&str>,
+    profile_id: Option<&str>,
+) -> serde_json::Value {
     match method {
         "initialize" => handle_initialize(id),
-        "tools/list" => handle_tools_list(id, state).await,
+        "tools/list" => handle_tools_list(id, state, profile_id).await,
         "tools/call" => handle_tools_call(id, params, state, agent_info).await,
         "ping" => jsonrpc::make_response(id, serde_json::json!({})),
         _ => jsonrpc::make_error(
@@ -45,8 +56,16 @@ fn handle_initialize(id: jsonrpc::Id) -> serde_json::Value {
     )
 }
 
-async fn handle_tools_list(id: jsonrpc::Id, state: Arc<AppState>) -> serde_json::Value {
-    let exposure = match state.server_manager.tool_exposure().await {
+async fn handle_tools_list(
+    id: jsonrpc::Id,
+    state: Arc<AppState>,
+    profile_id: Option<&str>,
+) -> serde_json::Value {
+    let exposure = match state
+        .server_manager
+        .tool_exposure_for_profile(profile_id)
+        .await
+    {
         Ok(exposure) => exposure,
         Err(error) => return jsonrpc::make_error(id, jsonrpc::INTERNAL_ERROR, &error.to_string()),
     };

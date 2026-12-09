@@ -69,8 +69,11 @@ impl LoadedProfileTools {
     }
 }
 
-fn load_profile_tools(db: &Database) -> Result<LoadedProfileTools, String> {
-    let rows = db.query_all(
+fn load_profile_tools(
+    db: &Database,
+    profile_id: Option<&str>,
+) -> Result<LoadedProfileTools, String> {
+    let sql = format!(
         "SELECT p.id AS profile_id, p.exposure_mode, p.risk_policy,
                 ps.server_id, ps.enabled, ms.name AS server_name, ps.disabled_tools, ps.pinned_tools,
                 td.tool_name, td.description, td.input_schema, td.risk_level
@@ -78,16 +81,27 @@ fn load_profile_tools(db: &Database) -> Result<LoadedProfileTools, String> {
          LEFT JOIN profile_servers ps ON ps.profile_id = p.id
          LEFT JOIN mcp_servers ms ON ms.id = ps.server_id
          LEFT JOIN tool_discoveries td ON td.server_id = ms.id
-         WHERE p.is_active = 1
+         WHERE {}
          ORDER BY ms.name ASC, td.tool_name ASC",
-        &[],
-        |row| {
-            let tool = if row.get::<_, Option<String>>("tool_name")?.is_some() {
-                Some(map_profile_tool(row)?)
-            } else { None };
-            Ok((row.get::<_, String>("profile_id")?, row.get::<_, String>("exposure_mode")?, row.get::<_, String>("risk_policy")?, tool))
-        },
-    )?;
+        if profile_id.is_some() { "p.id = ?1" } else { "p.is_active = 1" }
+    );
+    let params: Vec<&dyn rusqlite::ToSql> = profile_id
+        .as_ref()
+        .map(|id| vec![id as &dyn rusqlite::ToSql])
+        .unwrap_or_default();
+    let rows = db.query_all(&sql, &params, |row| {
+        let tool = if row.get::<_, Option<String>>("tool_name")?.is_some() {
+            Some(map_profile_tool(row)?)
+        } else {
+            None
+        };
+        Ok((
+            row.get::<_, String>("profile_id")?,
+            row.get::<_, String>("exposure_mode")?,
+            row.get::<_, String>("risk_policy")?,
+            tool,
+        ))
+    })?;
     let mut loaded = LoadedProfileTools {
         profile_id: None,
         mode: ExposureMode::Direct,
@@ -109,7 +123,14 @@ fn load_profile_tools(db: &Database) -> Result<LoadedProfileTools, String> {
 
 impl ToolCatalogService {
     pub(crate) fn load_active_profile(db: &Database) -> Result<LoadedProfileTools, String> {
-        load_profile_tools(db)
+        load_profile_tools(db, None)
+    }
+
+    pub(crate) fn load_profile(
+        db: &Database,
+        profile_id: Option<&str>,
+    ) -> Result<LoadedProfileTools, String> {
+        load_profile_tools(db, profile_id)
     }
 
     pub fn get_tool_details(
