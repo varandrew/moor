@@ -501,11 +501,7 @@ impl ServerManager {
 
     pub async fn start_auto_start_servers(&self) {
         let profile_repo = ProfileRepository::new(&self.db);
-        let _active_id = match profile_repo.find_active_id() {
-            Ok(Some(id)) => id,
-            _ => return,
-        };
-        let server_ids = match profile_repo.find_active_profile_server_ids() {
+        let server_ids = match profile_repo.find_required_profile_server_ids() {
             Ok(ids) => ids,
             Err(_) => return,
         };
@@ -1783,6 +1779,105 @@ process.stdin.on("data", (chunk) => {{
             connector,
         ));
         (db, manager)
+    }
+
+    #[tokio::test]
+    async fn auto_start_uses_the_union_of_legacy_and_composed_profiles() {
+        let data_dir = temp_data_dir("auto-start-profile-union");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let (connector, calls) = FakeConnector::new();
+        let (db, manager) = build_manager_with_fake_connector(&data_dir, Arc::new(connector));
+        let profiles = ProfileRepository::new(&db);
+        let active_id = profiles.find_active_id().unwrap().unwrap();
+        let mut ids = std::collections::HashMap::new();
+        for (name, auto_start) in [
+            ("a", true),
+            ("b", true),
+            ("c", true),
+            ("d", true),
+            ("e", false),
+        ] {
+            let id = uuid::Uuid::new_v4().to_string();
+            insert_stdio_server(&db, &id, name, "unused".into(), auto_start, 0);
+            crate::sidecar::db::tool_discovery_repo::ToolDiscoveryRepository::new(&db)
+                .replace_tools_for_server(
+                    &id,
+                    &[crate::sidecar::db::tool_discovery_repo::ToolInsert {
+                        name: "run".into(),
+                        description: None,
+                        input_schema: None,
+                    }],
+                )
+                .unwrap();
+            ids.insert(name, id);
+        }
+        profiles
+            .assign_to_active_profile(&[ids["a"].clone()])
+            .unwrap();
+        let composed = profiles.create("Composed").unwrap();
+        let group = crate::sidecar::db::tool_group_repo::ToolGroupRepository::new(&db)
+            .create(
+                "Group C",
+                &[crate::sidecar::db::tool_group_repo::ToolGroupToolInput {
+                    server_id: ids["c"].clone(),
+                    tool_name: "run".into(),
+                }],
+            )
+            .unwrap();
+        let manual_tools = vec![
+            crate::sidecar::db::profile_repo::InitialPin {
+                server_id: ids["a"].clone(),
+                tool_name: "run".into(),
+            },
+            crate::sidecar::db::profile_repo::InitialPin {
+                server_id: ids["b"].clone(),
+                tool_name: "run".into(),
+            },
+            crate::sidecar::db::profile_repo::InitialPin {
+                server_id: ids["e"].clone(),
+                tool_name: "run".into(),
+            },
+        ];
+        profiles
+            .update(
+                &composed.id,
+                crate::sidecar::db::profile_repo::ProfileUpdate {
+                    membership_mode: Some("composed"),
+                    tool_group_ids: Some(&[group.id]),
+                    manual_tools: Some(&manual_tools),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        profiles
+            .upsert_profile_server(&composed.id, &ids["a"], Some(false), None)
+            .unwrap();
+        profiles
+            .upsert_profile_server(&composed.id, &ids["b"], Some(true), None)
+            .unwrap();
+        profiles
+            .upsert_profile_server(&composed.id, &ids["e"], Some(true), None)
+            .unwrap();
+        assert_ne!(active_id, composed.id);
+        manager.load_from_db().await;
+
+        manager.start_auto_start_servers().await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        for name in ["a", "b", "c"] {
+            assert_eq!(
+                manager.get_server(&ids[name]).await.unwrap().status,
+                "running"
+            );
+        }
+        for name in ["d", "e"] {
+            assert_eq!(
+                manager.get_server(&ids[name]).await.unwrap().status,
+                "stopped"
+            );
+        }
+        manager.start_auto_start_servers().await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let _ = std::fs::remove_dir_all(data_dir);
     }
 
     #[tokio::test]

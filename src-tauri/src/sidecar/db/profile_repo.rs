@@ -463,14 +463,29 @@ impl<'a> ProfileRepository<'a> {
         self.find_by_id(&id)
     }
 
-    pub fn find_active_profile_server_ids(&self) -> Result<Vec<String>, String> {
-        let active_id = self.find_active_id()?;
-        let Some(active_id) = active_id else {
-            return Ok(vec![]);
-        };
+    pub fn find_required_profile_server_ids(&self) -> Result<Vec<String>, String> {
         self.db.query_all(
-            "SELECT server_id FROM profile_servers WHERE profile_id = ?1 AND enabled = 1",
-            &[&active_id],
+            "SELECT DISTINCT server_id FROM (
+                 SELECT ps.server_id
+                 FROM profiles p
+                 JOIN profile_servers ps ON ps.profile_id = p.id
+                 WHERE p.membership_mode = 'legacy' AND ps.enabled = 1
+                 UNION
+                 SELECT pt.server_id
+                 FROM profiles p
+                 JOIN profile_tools pt ON pt.profile_id = p.id
+                 LEFT JOIN profile_servers ps ON ps.profile_id = p.id AND ps.server_id = pt.server_id
+                 WHERE p.membership_mode = 'composed' AND COALESCE(ps.enabled, 1) = 1
+                 UNION
+                 SELECT tgi.server_id
+                 FROM profiles p
+                 JOIN profile_groups pg ON pg.profile_id = p.id
+                 JOIN tool_group_items tgi ON tgi.group_id = pg.group_id
+                 LEFT JOIN profile_servers ps ON ps.profile_id = p.id AND ps.server_id = tgi.server_id
+                 WHERE p.membership_mode = 'composed' AND COALESCE(ps.enabled, 1) = 1
+             )
+             ORDER BY server_id",
+            &[],
             |row| row.get(0),
         )
     }
