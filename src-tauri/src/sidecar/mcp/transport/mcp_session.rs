@@ -117,8 +117,10 @@ impl McpSessionStore {
         let mut events = event_bus.subscribe();
         tokio::spawn(async move {
             while let Ok(event) = events.recv().await {
-                if affects_tool_list(&event) {
-                    store.notify_all().await;
+                match event {
+                    Evt::ProfileActivated { .. } => store.notify_unbound().await,
+                    event if affects_tool_list(&event) => store.notify_all().await,
+                    _ => {}
                 }
             }
         });
@@ -127,6 +129,13 @@ impl McpSessionStore {
     async fn notify_all(&self) {
         let sessions = self.sessions.read().await;
         for entry in sessions.values() {
+            let _ = entry.notify.send(());
+        }
+    }
+
+    async fn notify_unbound(&self) {
+        let sessions = self.sessions.read().await;
+        for entry in sessions.values().filter(|entry| entry.profile_id.is_none()) {
             let _ = entry.notify.send(());
         }
     }

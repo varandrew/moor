@@ -617,6 +617,7 @@ mod tests {
         state: Arc<AppState>,
         active_profile_id: String,
         bound_profile_id: String,
+        server_id: String,
     }
 
     impl Drop for ProfileGateway {
@@ -652,7 +653,9 @@ process.stdin.on("data", (chunk) => {
     if (request.method === "initialize") {
       result = { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1.0.0" } };
     } else if (request.method === "tools/list") {
-      result = { tools: ["alpha", "beta"].map((name) => ({ name, inputSchema: { type: "object" } })) };
+      result = { tools: ["alpha", "beta", "gamma"].map((name) => ({ name, inputSchema: { type: "object" } })) };
+    } else if (request.method === "tools/call") {
+      result = { content: [{ type: "text", text: request.params.name }] };
     }
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
   }
@@ -698,7 +701,7 @@ process.stdin.on("data", (chunk) => {
                 &active_profile_id,
                 &server_id,
                 None,
-                Some(&vec!["beta".into()]),
+                Some(&vec!["beta".into(), "gamma".into()]),
             )
             .unwrap();
         profiles
@@ -706,7 +709,7 @@ process.stdin.on("data", (chunk) => {
                 &bound_profile_id,
                 &server_id,
                 None,
-                Some(&vec!["alpha".into()]),
+                Some(&vec!["alpha".into(), "gamma".into()]),
             )
             .unwrap();
 
@@ -734,6 +737,7 @@ process.stdin.on("data", (chunk) => {
             state,
             active_profile_id,
             bound_profile_id,
+            server_id,
         }
     }
 
@@ -789,6 +793,224 @@ process.stdin.on("data", (chunk) => {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    async fn call_tool(
+        app: &Router,
+        session_id: &str,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> serde_json::Value {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ACCEPT, "application/json")
+                    .header(MCP_SESSION_ID_HEADER, session_id)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": 3,
+                            "method": "tools/call",
+                            "params": { "name": name, "arguments": arguments }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .expect("tools/call should succeed");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable");
+        serde_json::from_slice(&body).expect("valid JSON")
+    }
+
+    async fn search_tool_names(app: &Router, session_id: &str) -> Vec<String> {
+        let response = call_tool(
+            app,
+            session_id,
+            "moor_search_tools",
+            serde_json::json!({"query": "", "limit": 10}),
+        )
+        .await;
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("search should return text");
+        let payload: serde_json::Value = serde_json::from_str(text).expect("valid search payload");
+        payload["tools"]
+            .as_array()
+            .expect("search tools should be an array")
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    async fn audit_logs(app: &Router) -> Vec<serde_json::Value> {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/logs")
+                    .header("x-moor-token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("audit logs should succeed");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable");
+        serde_json::from_slice(&body).expect("valid JSON")
+    }
+
+    #[tokio::test]
+    async fn bound_sessions_route_calls_search_and_audit_to_their_profile() {
+        let gateway = start_profile_gateway().await;
+        let app = crate::sidecar::http::create_app(gateway.state.clone());
+        let active_session =
+            initialize_session(&app, &format!("/mcp?profile={}", gateway.active_profile_id)).await;
+        let bound_session =
+            initialize_session(&app, &format!("/mcp?profile={}", gateway.bound_profile_id)).await;
+
+        let active_call =
+            call_tool(&app, &active_session, "fake__alpha", serde_json::json!({})).await;
+        assert_eq!(active_call["result"]["content"][0]["text"], "alpha");
+        let rejected = call_tool(&app, &bound_session, "fake__alpha", serde_json::json!({})).await;
+        assert_eq!(rejected["error"]["code"], jsonrpc::INVALID_PARAMS);
+        assert_eq!(
+            search_tool_names(&app, &active_session).await,
+            ["fake__alpha"]
+        );
+        assert_eq!(
+            search_tool_names(&app, &bound_session).await,
+            ["fake__beta"]
+        );
+        let meta_call = call_tool(
+            &app,
+            &bound_session,
+            "moor_call_tool",
+            serde_json::json!({"name": "fake__beta", "arguments": {}}),
+        )
+        .await;
+        assert_eq!(meta_call["result"]["content"][0]["text"], "beta");
+
+        crate::sidecar::db::profile_repo::ProfileRepository::new(&gateway.db)
+            .activate(&gateway.bound_profile_id)
+            .expect("failed to hot-swap profile");
+        let active_call =
+            call_tool(&app, &active_session, "fake__alpha", serde_json::json!({})).await;
+        assert_eq!(active_call["result"]["content"][0]["text"], "alpha");
+        let bound_call = call_tool(&app, &bound_session, "fake__beta", serde_json::json!({})).await;
+        assert_eq!(bound_call["result"]["content"][0]["text"], "beta");
+        assert_eq!(
+            search_tool_names(&app, &active_session).await,
+            ["fake__alpha"]
+        );
+        assert_eq!(
+            search_tool_names(&app, &bound_session).await,
+            ["fake__beta"]
+        );
+
+        let logs = audit_logs(&app).await;
+        assert!(logs.iter().any(|log| {
+            log["profileId"] == gateway.active_profile_id
+                && log["toolName"] == "fake__alpha"
+                && log["via"] == "direct"
+        }));
+        assert!(logs.iter().any(|log| {
+            log["profileId"] == gateway.bound_profile_id
+                && log["toolName"] == "fake__beta"
+                && log["via"] == "meta"
+        }));
+        assert!(logs.iter().any(|log| {
+            log["profileId"] == gateway.bound_profile_id && log["toolName"] == "moor_search_tools"
+        }));
+    }
+
+    #[tokio::test]
+    async fn bound_profile_governs_curated_policy_and_deleted_profile_errors() {
+        use crate::sidecar::db::profile_repo::{ProfileRepository, ProfileUpdate};
+        use crate::sidecar::db::tool_discovery_repo::ToolDiscoveryRepository;
+
+        let gateway = start_profile_gateway().await;
+        let app = crate::sidecar::http::create_app(gateway.state.clone());
+        let active_session =
+            initialize_session(&app, &format!("/mcp?profile={}", gateway.active_profile_id)).await;
+        let bound_session =
+            initialize_session(&app, &format!("/mcp?profile={}", gateway.bound_profile_id)).await;
+        let profiles = ProfileRepository::new(&gateway.db);
+        profiles
+            .upsert_profile_server(
+                &gateway.active_profile_id,
+                &gateway.server_id,
+                None,
+                Some(&vec!["beta".into()]),
+            )
+            .unwrap();
+        profiles
+            .upsert_profile_server(
+                &gateway.bound_profile_id,
+                &gateway.server_id,
+                None,
+                Some(&vec!["alpha".into()]),
+            )
+            .unwrap();
+        ToolDiscoveryRepository::new(&gateway.db)
+            .set_tool_risk(
+                &gateway.server_id,
+                "gamma",
+                crate::sidecar::services::tool_risk::RiskLevel::Destructive,
+            )
+            .expect("failed to mark gamma destructive");
+        profiles
+            .update(
+                &gateway.bound_profile_id,
+                ProfileUpdate {
+                    exposure_mode: Some("curated"),
+                    risk_policy: Some("block_destructive"),
+                    ..Default::default()
+                },
+            )
+            .expect("failed to update bound profile");
+
+        let active_call =
+            call_tool(&app, &active_session, "fake__gamma", serde_json::json!({})).await;
+        assert_eq!(active_call["result"]["content"][0]["text"], "gamma");
+        for tool_name in ["fake__gamma", "moor_call_tool"] {
+            let arguments = if tool_name == "moor_call_tool" {
+                serde_json::json!({"name": "fake__gamma", "arguments": {}})
+            } else {
+                serde_json::json!({})
+            };
+            let denied = call_tool(&app, &bound_session, tool_name, arguments).await;
+            assert_eq!(denied["error"]["code"], jsonrpc::POLICY_DENIED);
+        }
+        let listed = listed_tool_names(&app, &bound_session).await;
+        assert_eq!(listed.len(), 2);
+        assert!(listed.contains(&"moor_search_tools".to_string()));
+        assert!(listed.contains(&"moor_call_tool".to_string()));
+        let logs = audit_logs(&app).await;
+        assert!(logs.iter().any(|log| {
+            log["profileId"] == gateway.bound_profile_id
+                && log["toolName"] == "fake__gamma"
+                && log["via"] == "meta"
+                && log["refusal"] == "policy_risk"
+        }));
+
+        profiles
+            .remove(&gateway.bound_profile_id)
+            .expect("failed to delete bound profile");
+        let deleted = call_tool(&app, &bound_session, "fake__beta", serde_json::json!({})).await;
+        assert_eq!(deleted["error"]["code"], jsonrpc::INTERNAL_ERROR);
+        assert!(deleted["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Profile not found"));
     }
 
     #[tokio::test]
@@ -1063,6 +1285,69 @@ process.stdin.on("data", (chunk) => {
         );
 
         let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[tokio::test]
+    async fn active_profile_hot_swap_notifies_only_unbound_sessions() {
+        let gateway = start_profile_gateway().await;
+        let app = Router::new()
+            .route("/mcp", axum::routing::any(handle_mcp_request))
+            .with_state(gateway.state.clone());
+        let unbound_session = initialize_session(&app, "/mcp").await;
+        let bound_session =
+            initialize_session(&app, &format!("/mcp?profile={}", gateway.active_profile_id)).await;
+        let open_stream = |session_id: String| {
+            let app = app.clone();
+            async move {
+                app.oneshot(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri("/mcp")
+                        .header(header::ACCEPT, "text/event-stream")
+                        .header(MCP_SESSION_ID_HEADER, session_id)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .expect("stream should open")
+                .into_body()
+                .into_data_stream()
+            }
+        };
+        let mut unbound_stream = open_stream(unbound_session).await;
+        let mut bound_stream = open_stream(bound_session).await;
+
+        let unbound_task = tokio::spawn(async move {
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio_stream::StreamExt::next(&mut unbound_stream),
+            )
+            .await
+        });
+        let bound_task = tokio::spawn(async move {
+            tokio::time::timeout(
+                Duration::from_millis(700),
+                tokio_stream::StreamExt::next(&mut bound_stream),
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        gateway.state.event_bus.emit(Evt::ProfileActivated {
+            profile_id: gateway.bound_profile_id.clone(),
+        });
+
+        let unbound_frame = unbound_task
+            .await
+            .expect("unbound task should finish")
+            .expect("unbound session should be notified");
+        assert!(String::from_utf8_lossy(
+            &unbound_frame
+                .expect("stream should yield a frame")
+                .expect("frame should be readable")
+        )
+        .contains("notifications/tools/list_changed"));
+        let bound_frame = bound_task.await.expect("bound task should finish");
+        assert!(bound_frame.is_err(), "bound session must not be notified");
     }
 
     #[tokio::test]

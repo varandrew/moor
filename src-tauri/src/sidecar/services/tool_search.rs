@@ -1,6 +1,6 @@
 //! 工具检索：策展模式下 `moor_search_tools` 的匹配、分页与审计。
 //!
-//! 协议层只负责参数校验与响应编码（见 CONTEXT.md 的 Server Runtime），
+//! 协议层只负责参数校验与响应编码（见 GLOSSARY.md 的 Server Runtime），
 //! 检索逻辑与它产生的 Audit Log 归属都留在这里。
 
 use crate::sidecar::db::Database;
@@ -22,7 +22,7 @@ pub struct SearchOutcome {
 
 /// 检索可调用工具，并记录一条来源为 `meta` 的审计。
 ///
-/// Active Profile 只在这里读一次：检索池与审计行使用同一个归属，
+/// 请求 Profile 只在这里读一次：检索池与审计行使用同一个归属，
 /// 调用途中切 Profile 不会把这次检索记到新 Profile 上。
 pub async fn search(
     manager: &ServerManager,
@@ -30,8 +30,18 @@ pub async fn search(
     params: &Value,
     agent_info: Option<&str>,
 ) -> Result<SearchOutcome, ToolCallError> {
+    search_with_profile(manager, db, params, agent_info, None).await
+}
+
+pub async fn search_with_profile(
+    manager: &ServerManager,
+    db: &Database,
+    params: &Value,
+    agent_info: Option<&str>,
+    profile_id: Option<&str>,
+) -> Result<SearchOutcome, ToolCallError> {
     let started = std::time::Instant::now();
-    let exposure = manager.tool_exposure().await;
+    let exposure = manager.tool_exposure_for_profile(profile_id).await;
     let profile_id = exposure
         .as_ref()
         .ok()

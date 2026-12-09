@@ -535,7 +535,19 @@ impl ServerManager {
         agent_info: Option<&str>,
         via: ToolCallVia,
     ) -> Result<Value, ToolCallError> {
-        let (exposure, read_error) = match self.tool_exposure().await {
+        self.call_tool_for_profile(exposed_name, args, agent_info, via, None)
+            .await
+    }
+
+    pub async fn call_tool_for_profile(
+        &self,
+        exposed_name: &str,
+        args: Value,
+        agent_info: Option<&str>,
+        via: ToolCallVia,
+        profile_id: Option<&str>,
+    ) -> Result<Value, ToolCallError> {
+        let (exposure, read_error) = match self.tool_exposure_for_profile(profile_id).await {
             Ok(exposure) => (Some(exposure), None),
             Err(error) => (None, Some(error)),
         };
@@ -584,7 +596,7 @@ impl ServerManager {
                 }
                 ToolAccess::BlockedByRisk => Err(ToolCallError::PolicyDenied {
                     risk_level: tool.risk.as_str().to_string(),
-                    hint: "This tool is marked destructive and the active profile blocks destructive tools. Ask the user to change the profile risk policy if it is really needed.".to_string(),
+                    hint: "This tool is marked destructive and the governing profile blocks destructive tools. Ask the user to change the profile risk policy if it is really needed.".to_string(),
                 }),
                 ToolAccess::ServerUnavailable => Err(ToolCallError::ServerUnavailable(format!(
                     "Server \"{}\" is not running",
@@ -647,21 +659,40 @@ impl ServerManager {
     }
 
     pub(crate) async fn tool_exposure(&self) -> Result<ToolExposure, ToolCallError> {
-        self.tool_exposure_for_profile(None).await
+        let loaded = ToolCatalogService::load_active_profile(&self.db).map_err(|error| {
+            tracing::error!(error = %error, "Failed to read tool exposure");
+            ToolCallError::Execution("Unable to read tool exposure".into())
+        })?;
+        let callable_ids = self.get_callable_server_ids().await;
+        Ok(loaded.resolve(Some(&callable_ids)))
     }
 
     pub(crate) async fn tool_exposure_for_profile(
         &self,
         profile_id: Option<&str>,
     ) -> Result<ToolExposure, ToolCallError> {
-        let loaded = match profile_id {
-            Some(profile_id) => ToolCatalogService::load_profile(&self.db, Some(profile_id)),
-            None => ToolCatalogService::load_active_profile(&self.db),
+        let Some(profile_id) = profile_id else {
+            return self.tool_exposure().await;
+        };
+        match ProfileRepository::new(&self.db).find_by_id(profile_id) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err(ToolCallError::Execution(format!(
+                    "Profile not found: {profile_id}"
+                )))
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "Failed to read tool exposure profile");
+                return Err(ToolCallError::Execution(
+                    "Unable to read tool exposure".into(),
+                ));
+            }
         }
-        .map_err(|error| {
-            tracing::error!(error = %error, "Failed to read tool exposure");
-            ToolCallError::Execution("Unable to read tool exposure".into())
-        })?;
+        let loaded =
+            ToolCatalogService::load_profile(&self.db, Some(profile_id)).map_err(|error| {
+                tracing::error!(error = %error, "Failed to read tool exposure");
+                ToolCallError::Execution("Unable to read tool exposure".into())
+            })?;
         let callable_ids = self.get_callable_server_ids().await;
         Ok(loaded.resolve(Some(&callable_ids)))
     }

@@ -35,7 +35,7 @@ pub async fn handle_request_with_profile(
     match method {
         "initialize" => handle_initialize(id),
         "tools/list" => handle_tools_list(id, state, profile_id).await,
-        "tools/call" => handle_tools_call(id, params, state, agent_info).await,
+        "tools/call" => handle_tools_call(id, params, state, agent_info, profile_id).await,
         "ping" => jsonrpc::make_response(id, serde_json::json!({})),
         _ => jsonrpc::make_error(
             id,
@@ -128,6 +128,7 @@ async fn handle_tools_call(
     params: Option<serde_json::Value>,
     state: Arc<AppState>,
     agent_info: Option<&str>,
+    profile_id: Option<&str>,
 ) -> serde_json::Value {
     let params = match params {
         Some(p) => p,
@@ -143,14 +144,28 @@ async fn handle_tools_call(
         .unwrap_or_else(|| json!({}));
 
     if tool_name == SEARCH_TOOL_NAME {
-        let outcome = match crate::sidecar::services::tool_search::search(
-            &state.server_manager,
-            &state.db,
-            &arguments,
-            agent_info,
-        )
-        .await
-        {
+        let outcome = match profile_id {
+            Some(profile_id) => {
+                crate::sidecar::services::tool_search::search_with_profile(
+                    &state.server_manager,
+                    &state.db,
+                    &arguments,
+                    agent_info,
+                    Some(profile_id),
+                )
+                .await
+            }
+            None => {
+                crate::sidecar::services::tool_search::search(
+                    &state.server_manager,
+                    &state.db,
+                    &arguments,
+                    agent_info,
+                )
+                .await
+            }
+        };
+        let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(error) => {
                 return jsonrpc::make_error(id, jsonrpc::INTERNAL_ERROR, &error.to_string())
@@ -183,6 +198,7 @@ async fn handle_tools_call(
             inner_arguments,
             agent_info,
             ToolCallVia::Meta,
+            profile_id,
         )
         .await;
     }
@@ -194,6 +210,7 @@ async fn handle_tools_call(
         arguments,
         agent_info,
         ToolCallVia::Direct,
+        profile_id,
     )
     .await
 }
@@ -205,12 +222,23 @@ async fn call_and_map(
     arguments: Value,
     agent_info: Option<&str>,
     via: ToolCallVia,
+    profile_id: Option<&str>,
 ) -> Value {
-    match state
-        .server_manager
-        .call_tool(tool_name, arguments, agent_info, via)
-        .await
-    {
+    let result = match profile_id {
+        Some(profile_id) => {
+            state
+                .server_manager
+                .call_tool_for_profile(tool_name, arguments, agent_info, via, Some(profile_id))
+                .await
+        }
+        None => {
+            state
+                .server_manager
+                .call_tool(tool_name, arguments, agent_info, via)
+                .await
+        }
+    };
+    match result {
         Ok(result) => jsonrpc::make_response(id, result),
         Err(ToolCallError::InvalidTool(err)) => {
             jsonrpc::make_error(id, jsonrpc::INVALID_PARAMS, &err)
