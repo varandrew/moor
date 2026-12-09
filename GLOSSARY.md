@@ -7,15 +7,19 @@ Local MCP Gateway Manager: aggregates multiple MCP servers behind one HTTP endpo
 ### Aggregation & routing
 
 **Gateway**:
-The Smart Aggregator that exposes one `/mcp` endpoint, proxies `tools/list` and `tools/call`, and filters by the Active Profile.
+The Smart Aggregator that exposes one `/mcp` endpoint and proxies `tools/list` and `tools/call`. 绑定会话使用 Bound Profile，无绑定会话使用 Active Profile。
 _Avoid_: proxy, server (it is both an MCP server and client).
 
 **Active Profile**:
-The single Profile in effect for all Agents at a time; its server/tool toggles decide what the Gateway exposes.
+The single Profile used by unbound MCP sessions. Exactly one Profile is active.
 _Avoid_: current profile, selected profile.
 
+**Bound Profile**:
+MCP 会话初始化时通过 URL 明确绑定的 Profile。绑定会话的 Tool Exposure、Tool Call Context、检索与 Audit Log 不随 Active Profile Hot-Swap 改变；未显式绑定的现有 URL 不创建绑定。Profile 绑定不改变 Server 运行状态。
+_Avoid_: per-agent profile, Agent Token routing.
+
 **Hot-Swap**:
-变更 Active Profile 而不主动断开 Agent；后续 `tools/list` 和新接受的 `tools/call` 使用新 Profile。已解析的调用保留原 Tool Call Context。一次 Tool Exposure 读取固定 Profile、曝光模式、Tool Policy 和 Tool 行；Hot-Swap 不将已开始的读取拼成新旧 Profile 混合结果。只影响暴露的 Tool，不改变 Server 的运行状态。激活时发送 `profile:activated`，前端据此使缓存失效。
+变更 Active Profile 而不主动断开 Agent；无绑定会话的后续 `tools/list` 和新接受的 `tools/call` 使用新 Profile，绑定会话保持 Bound Profile。已解析的调用保留原 Tool Call Context。一次 Tool Exposure 读取固定 Profile、曝光模式、Tool Policy 和 Tool 行；Hot-Swap 不将已开始的读取拼成新旧 Profile 混合结果。只影响暴露的 Tool，不改变 Server 的运行状态。激活时发送 `profile:activated`，前端据此使缓存失效。
 _Avoid_: reload, switch.
 
 **Tool Call Context**:
@@ -33,7 +37,7 @@ A configured backend MCP server (stdio or http), with config and a run status (`
 _Avoid_: connection, MCP (reserve "MCP" for the protocol).
 
 **Profile**:
-A named set of Servers plus per-server enable + per-tool deny list. Exactly one is active.
+A named Tool Exposure configuration with per-server enable, per-tool deny list, pins and risk policy. Exactly one is active. `legacy` 模式暴露启用 Server 的全部 Tool；`composed` 模式以手工 Tool 与引用 Tool Group 的并集为候选集，再应用相同治理规则。
 _Avoid_: workspace, group.
 
 **Tool / ToolDiscovery**:
@@ -44,10 +48,14 @@ _Avoid_: capability, function.
 The join of a Profile and Server carrying `enabled` and the `disabled_tools` deny list.
 _Avoid_: membership, assignment.
 
+**Tool Group**:
+可跨 Server 复用的命名 Tool 集合。成员以 `(server_id, tool_name)` 标识，同一 Tool 可属于多个 Tool Group，组内不重复。Tool Group 的增删改不删除 Server 或 ToolDiscovery；成员编辑会更新引用它的组合式 Profile。
+_Avoid_: ProfileToolGroup（按 Server 展示 Profile 工具的视图分组）.
+
 ### Curation & policy
 
 **Tool Exposure**:
-网关向 Agent 发布 Tool 的方式。两种模式：Direct（Profile 内全部启用的 Tool 直出）与 Curated（置顶 Tool 直出，其余按需发现）。一个 Profile 同时只有一种模式。读取存储失败时明确返回错误，只有确实没有 Active Profile 时才返回空清单；空的 Curated Profile 仍保留其元工具。
+网关向 Agent 发布 Tool 的方式。两种模式：Direct（Profile 内全部启用的 Tool 直出）与 Curated（置顶 Tool 直出，其余按需发现）。一个 Profile 同时只有一种模式。读取存储失败时明确返回错误，没有可解析的 Profile 时返回空清单；空的 Curated Profile 仍保留其元工具。
 _Avoid_: 工具过滤、白名单模式、懒加载。
 
 **Curated Exposure**:
@@ -77,12 +85,18 @@ The per-client body of Config Import knowledge — registry entry (id, paths, fo
 _Avoid_: client list, client config map (the scattered copies).
 
 **Scan**:
-Detecting servers from a known client's config file (registry-driven — see `clients.rs` `ALL_CLIENTS`; currently 9 clients).
+Detecting servers from a known client's config file (registry-driven — see `clients.rs` `ALL_CLIENTS`; currently 11 clients).
 _Avoid_: discover (reserve for ToolDiscovery).
 
 **Audit Log**:
 审计开启时记录 `tools/call` 的 Profile、Server、Tool、脱敏参数、结果或错误、耗时与 Agent。使用 Tool Call Context 中的归属；写入时关联已删除则仅将该关联设为 NULL，保留记录。审计失败不影响调用结果。
 _Avoid_: history, trace.
+
+### Identity
+
+**Agent Token**:
+`/mcp` 的可选调用者凭证，把 Tool Call 归属到具体 Agent 并写入审计。不改变暴露的 Tool 集合，也不承担路由；未启用时行为与无 token 一致。
+_Avoid_: 按 Agent 路由、per-agent profile。
 
 ## Modules (architecture)
 
