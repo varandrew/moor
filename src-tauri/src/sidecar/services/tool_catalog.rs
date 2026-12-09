@@ -62,6 +62,10 @@ impl ToolExposure {
 }
 
 impl LoadedProfileTools {
+    pub(crate) fn has_profile(&self) -> bool {
+        self.profile_id.is_some()
+    }
+
     pub fn resolve(self, callable_ids: Option<&HashSet<String>>) -> ToolExposure {
         ToolExposure {
             profile_id: self.profile_id,

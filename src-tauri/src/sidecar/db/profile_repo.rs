@@ -187,10 +187,36 @@ impl<'a> ProfileRepository<'a> {
             &[],
             map_profile,
         )?;
-        profiles
-            .into_iter()
-            .map(|profile| self.with_composition(profile))
-            .collect()
+        let mut profiles = profiles;
+        let mut groups = std::collections::HashMap::<String, Vec<String>>::new();
+        for (profile_id, group_id) in self.db.query_all(
+            "SELECT profile_id, group_id FROM profile_groups ORDER BY profile_id, group_id",
+            &[],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )? {
+            groups.entry(profile_id).or_default().push(group_id);
+        }
+        let mut tools = std::collections::HashMap::<String, Vec<InitialPin>>::new();
+        for (profile_id, tool) in self.db.query_all(
+            "SELECT profile_id, server_id, tool_name FROM profile_tools ORDER BY profile_id, server_id, tool_name",
+            &[],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    InitialPin {
+                        server_id: row.get(1)?,
+                        tool_name: row.get(2)?,
+                    },
+                ))
+            },
+        )? {
+            tools.entry(profile_id).or_default().push(tool);
+        }
+        for profile in &mut profiles {
+            profile.tool_group_ids = groups.remove(&profile.id).unwrap_or_default();
+            profile.manual_tools = tools.remove(&profile.id).unwrap_or_default();
+        }
+        Ok(profiles)
     }
 
     pub fn find_by_id(&self, id: &str) -> Result<Option<Profile>, String> {

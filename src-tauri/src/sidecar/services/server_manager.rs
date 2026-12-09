@@ -676,25 +676,16 @@ impl ServerManager {
         let Some(profile_id) = profile_id else {
             return self.tool_exposure().await;
         };
-        match ProfileRepository::new(&self.db).exists(profile_id) {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(ToolCallError::ProfileNotFound(format!(
-                    "Profile not found: {profile_id}"
-                )))
-            }
-            Err(error) => {
-                tracing::error!(error = %error, "Failed to read tool exposure profile");
-                return Err(ToolCallError::Execution(
-                    "Unable to read tool exposure".into(),
-                ));
-            }
-        }
         let loaded =
             ToolCatalogService::load_profile(&self.db, Some(profile_id)).map_err(|error| {
                 tracing::error!(error = %error, "Failed to read tool exposure");
                 ToolCallError::Execution("Unable to read tool exposure".into())
             })?;
+        if !loaded.has_profile() {
+            return Err(ToolCallError::ProfileNotFound(format!(
+                "Profile not found: {profile_id}"
+            )));
+        }
         let callable_ids = self.get_callable_server_ids().await;
         Ok(loaded.resolve(Some(&callable_ids)))
     }
