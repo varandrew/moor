@@ -503,7 +503,10 @@ impl ServerManager {
         let profile_repo = ProfileRepository::new(&self.db);
         let server_ids = match profile_repo.find_required_profile_server_ids() {
             Ok(ids) => ids,
-            Err(_) => return,
+            Err(error) => {
+                tracing::error!(error = %error, "Failed to read auto-start server requirements");
+                return;
+            }
         };
 
         let slots = self.slots.lock().await;
@@ -1724,6 +1727,7 @@ process.stdin.on("data", (chunk) => {{
     struct FakeConnector {
         connect_calls: Arc<std::sync::atomic::AtomicU32>,
         timeout_calls: Arc<std::sync::atomic::AtomicU32>,
+        fail_name: Option<String>,
     }
 
     impl FakeConnector {
@@ -1734,6 +1738,18 @@ process.stdin.on("data", (chunk) => {{
                 Self {
                     connect_calls: calls.clone(),
                     timeout_calls: timeouts,
+                    fail_name: None,
+                },
+                calls,
+            )
+        }
+
+        fn failing(name: &str) -> (Self, Arc<std::sync::atomic::AtomicU32>) {
+            let (connector, calls) = Self::new();
+            (
+                Self {
+                    fail_name: Some(name.to_string()),
+                    ..connector
                 },
                 calls,
             )
@@ -1743,12 +1759,15 @@ process.stdin.on("data", (chunk) => {{
     impl McpConnector for FakeConnector {
         fn connect<'a>(
             &'a self,
-            _config: &'a StoredServerConfig,
+            config: &'a StoredServerConfig,
             _timeouts: ServerTimeouts,
             _diagnostics: DiagnosticAttempt,
         ) -> BoxedConnectFuture<'a> {
             self.connect_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail_name.as_deref() == Some(config.name.as_str()) {
+                return Box::pin(async { Err("planned auto-start failure".into()) });
+            }
             let timeout_calls = self.timeout_calls.clone();
             Box::pin(async move {
                 Ok((
@@ -1877,6 +1896,28 @@ process.stdin.on("data", (chunk) => {{
         }
         manager.start_auto_start_servers().await;
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[tokio::test]
+    async fn auto_start_failure_does_not_block_other_servers() {
+        let data_dir = temp_data_dir("auto-start-failure-isolation");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let (connector, calls) = FakeConnector::failing("bad");
+        let (db, manager) = build_manager_with_fake_connector(&data_dir, Arc::new(connector));
+        let good_id = uuid::Uuid::new_v4().to_string();
+        let bad_id = uuid::Uuid::new_v4().to_string();
+        insert_stdio_server(&db, &good_id, "good", "unused".into(), true, 0);
+        insert_stdio_server(&db, &bad_id, "bad", "unused".into(), true, 1);
+        ProfileRepository::new(&db)
+            .assign_to_active_profile(&[good_id.clone(), bad_id.clone()])
+            .unwrap();
+        manager.load_from_db().await;
+
+        manager.start_auto_start_servers().await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(manager.get_server(&good_id).await.unwrap().status, "running");
+        assert_eq!(manager.get_server(&bad_id).await.unwrap().status, "error");
         let _ = std::fs::remove_dir_all(data_dir);
     }
 
