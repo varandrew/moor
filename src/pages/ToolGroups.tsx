@@ -246,7 +246,9 @@ export function ToolGroups() {
             </CardHeader>
             <CardContent className="space-y-1 text-sm text-[var(--fg-55)]">
               {group.tools.map((tool) => (
-                <div key={toolKey(tool)}>{tool.exposedName}</div>
+                <div key={toolKey(tool)}>
+                  {tool.serverName} / {tool.exposedName}
+                </div>
               ))}
             </CardContent>
           </Card>

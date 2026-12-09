@@ -7,6 +7,7 @@ const NOT_FOUND: &str = "TOOL_GROUP_NOT_FOUND";
 const DUPLICATE_NAME: &str = "TOOL_GROUP_DUPLICATE_NAME";
 const DUPLICATE_TOOL: &str = "TOOL_GROUP_DUPLICATE_TOOL";
 const INVALID_TOOL: &str = "TOOL_GROUP_INVALID_TOOL";
+const SQLITE_CONSTRAINT_UNIQUE: i32 = 2067;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,7 +94,11 @@ impl<'a> ToolGroupRepository<'a> {
                     rusqlite::params![&id, name, &now],
                 )
                 .map_err(|error| match error {
-                    rusqlite::Error::SqliteFailure(_, _) => DUPLICATE_NAME.into(),
+                    rusqlite::Error::SqliteFailure(failure, _)
+                        if failure.extended_code == SQLITE_CONSTRAINT_UNIQUE =>
+                    {
+                        DUPLICATE_NAME.into()
+                    }
                     other => other.to_string(),
                 })?;
                 write_tools(conn, &id, tools)
@@ -117,7 +122,11 @@ impl<'a> ToolGroupRepository<'a> {
                         rusqlite::params![id, name, &now],
                     )
                     .map_err(|error| match error {
-                        rusqlite::Error::SqliteFailure(_, _) => DUPLICATE_NAME.into(),
+                        rusqlite::Error::SqliteFailure(failure, _)
+                            if failure.extended_code == SQLITE_CONSTRAINT_UNIQUE =>
+                        {
+                            DUPLICATE_NAME.into()
+                        }
                         other => other.to_string(),
                     })?;
                 if updated == 0 {

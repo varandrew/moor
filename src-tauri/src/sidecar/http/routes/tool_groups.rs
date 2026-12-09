@@ -205,12 +205,23 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{created}");
         assert_eq!(created["name"], "Research");
         assert_eq!(created["tools"].as_array().unwrap().len(), 2);
+        let (status, shared) = request(
+            app.clone(),
+            Method::POST,
+            "/api/tool-groups",
+            Some(json!({"name": "Shared", "tools": [
+                {"serverId": "server-a", "toolName": "search"}
+            ]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{shared}");
+        assert_eq!(shared["tools"][0]["serverId"], "server-a");
 
         drop(app);
         let reopened = crate::sidecar::http::create_app(AppState::for_test(&data_dir));
         let (status, listed) = request(reopened, Method::GET, "/api/tool-groups", None).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed.as_array().unwrap().len(), 2);
         assert_eq!(listed[0]["id"], created["id"]);
         assert_eq!(listed[0]["tools"][0]["serverName"], "Alpha");
         let _ = std::fs::remove_dir_all(data_dir);
