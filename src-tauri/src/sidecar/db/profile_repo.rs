@@ -208,7 +208,7 @@ impl<'a> ProfileRepository<'a> {
         id: &str,
         update: ProfileUpdate<'_>,
     ) -> Result<ProfileUpdateResult, String> {
-        self.db.transaction(|conn| {
+        let result = self.db.transaction(|conn| {
             let exists = conn.query_row("SELECT id FROM profiles WHERE id = ?1", [id], |row| row.get::<_, String>(0))
                 .optional().map_err(|e| e.to_string())?;
             if exists.is_none() {
@@ -272,7 +272,13 @@ impl<'a> ProfileRepository<'a> {
                 "SELECT p.*, COUNT(ps.server_id) as server_count FROM profiles p LEFT JOIN profile_servers ps ON p.id = ps.profile_id WHERE p.id = ?1 GROUP BY p.id",
                 [id], map_profile,
             ).map(ProfileUpdateResult::Updated).map_err(|e| e.to_string())
-        })
+        })?;
+        match result {
+            ProfileUpdateResult::Updated(profile) => self
+                .with_composition(profile)
+                .map(ProfileUpdateResult::Updated),
+            other => Ok(other),
+        }
     }
 
     pub fn activate(&self, id: &str) -> Result<Option<Profile>, String> {

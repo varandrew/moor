@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Boxes } from "lucide-react";
 import type { MembershipMode, ProfileDetail, Server, ToolDetail } from "@moor/types";
@@ -70,12 +70,6 @@ export function ProfileCompositionCard({ profile }: { profile: ProfileDetail }) 
     queryKey: serverKeys.list(),
     queryFn: () => api<Server[]>(routes.servers.list()),
   });
-
-  useEffect(() => {
-    setMode(profile.membershipMode ?? "legacy");
-    setGroupIds(profile.toolGroupIds ?? []);
-    setManualTools(profile.manualTools ?? []);
-  }, [profile]);
 
   const selected = new Set(manualTools.map(keyOf));
   const toggleManual = (tool: ToolSelection) => {

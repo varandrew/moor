@@ -131,7 +131,7 @@ export function ProfileDetail() {
         </CardContent>
       </Card>
 
-      <ProfileCompositionCard profile={profile} />
+      <ProfileCompositionCard key={`${profile.id}:${profile.updatedAt}`} profile={profile} />
 
       {/* Tool Governance */}
       <ToolGovernanceCard

@@ -923,6 +923,20 @@ process.stdin.on("data", (chunk) => {
         .await;
         let group_id = group["id"].as_str().unwrap();
         let profile_uri = format!("/api/profiles/{}", gateway.bound_profile_id);
+        let legacy = json_request(
+            &app,
+            Method::PUT,
+            &profile_uri,
+            serde_json::json!({"toolGroupIds": [group_id]}),
+        )
+        .await;
+        assert_eq!(legacy["membershipMode"], "legacy", "{legacy}");
+        assert_eq!(legacy["toolGroupIds"].as_array().unwrap().len(), 1);
+        assert_eq!(legacy["manualTools"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            listed_tool_names(&app, &bound_session).await,
+            ["fake__alpha", "fake__beta", "fake__gamma"]
+        );
         let updated = json_request(
             &app,
             Method::PUT,
@@ -938,6 +952,8 @@ process.stdin.on("data", (chunk) => {
         )
         .await;
         assert_eq!(updated["membershipMode"], "composed", "{updated}");
+        assert_eq!(updated["toolGroupIds"].as_array().unwrap().len(), 1);
+        assert_eq!(updated["manualTools"].as_array().unwrap().len(), 2);
         assert_eq!(
             listed_tool_names(&app, &bound_session).await,
             ["fake__alpha", "fake__beta", "fake__gamma"]
