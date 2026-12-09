@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Boxes } from "lucide-react";
-import type { MembershipMode, ProfileDetail, Server, ToolDetail } from "@moor/types";
+import type { MembershipMode, ProfileDetail, Server } from "@moor/types";
 import { api } from "@/lib/api/client";
 import { routes } from "@/lib/api-routes";
 import { serverKeys } from "@/lib/query-keys";
@@ -18,45 +18,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { ServerToolSelector, serverToolKey } from "@/components/shared/ServerToolSelector";
 
-function keyOf(tool: ToolSelection) {
-  return `${tool.serverId}\u0000${tool.toolName}`;
-}
-
-function ManualServerTools({
-  server,
-  selected,
-  onToggle,
-}: {
-  server: Server;
-  selected: Set<string>;
-  onToggle: (tool: ToolSelection) => void;
-}) {
-  const { data: tools = [] } = useQuery<ToolDetail[]>({
-    queryKey: serverKeys.tools(server.id),
-    queryFn: () => api<ToolDetail[]>(routes.servers.tools(server.id)),
-  });
-  return (
-    <details className="rounded-lg border border-[var(--fg-08)] px-3 py-2">
-      <summary className="cursor-pointer text-sm text-cursor-dark">{server.name}</summary>
-      <div className="mt-2 space-y-2">
-        {tools.map((tool) => {
-          const item = { serverId: server.id, toolName: tool.toolName };
-          return (
-            <label key={keyOf(item)} className="flex items-center gap-2 text-xs text-cursor-dark">
-              <Checkbox
-                checked={selected.has(keyOf(item))}
-                onCheckedChange={() => onToggle(item)}
-                aria-label={`${server.name} ${tool.toolName}`}
-              />
-              {tool.toolName}
-            </label>
-          );
-        })}
-      </div>
-    </details>
-  );
-}
+const keyOf = serverToolKey;
 
 export function ProfileCompositionCard({ profile }: { profile: ProfileDetail }) {
   const { t } = useTranslation();
@@ -128,7 +92,7 @@ export function ProfileCompositionCard({ profile }: { profile: ProfileDetail }) 
             <div className="space-y-2">
               <p className="text-xs font-medium text-[var(--fg-50)]">{t("Manual tools")}</p>
               {servers.map((server) => (
-                <ManualServerTools
+                <ServerToolSelector
                   key={server.id}
                   server={server}
                   selected={selected}

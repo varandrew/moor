@@ -1,13 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Boxes, Pencil, Plus, Trash2 } from "lucide-react";
-import type {
-  Server,
-  ToolDetail,
-  ToolGroup,
-  ToolGroupInput,
-  ToolGroupToolInput,
-} from "@moor/types";
+import type { Server, ToolGroup, ToolGroupInput, ToolGroupToolInput } from "@moor/types";
 import { api } from "@/lib/api/client";
 import { routes } from "@/lib/api-routes";
 import { serverKeys } from "@/lib/query-keys";
@@ -15,7 +9,6 @@ import { useToolGroups } from "@/hooks/useToolGroups";
 import { useTranslation } from "@/contexts/LocaleContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   AlertDialog,
@@ -30,54 +23,10 @@ import {
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PageLoading } from "@/components/shared/PageLoading";
 import { ErrorBanner } from "@/components/shared/ErrorBanner";
+import { ServerToolSelector, serverToolKey } from "@/components/shared/ServerToolSelector";
 import { getErrorMessage } from "@/lib/utils";
 
-function toolKey(tool: ToolGroupToolInput) {
-  return JSON.stringify([tool.serverId, tool.toolName]);
-}
-
-function ServerTools({
-  server,
-  selected,
-  onToggle,
-}: {
-  server: Server;
-  selected: Set<string>;
-  onToggle: (tool: ToolGroupToolInput) => void;
-}) {
-  const { t } = useTranslation();
-  const { data: tools = [], isLoading } = useQuery<ToolDetail[]>({
-    queryKey: serverKeys.tools(server.id),
-    queryFn: () => api<ToolDetail[]>(routes.servers.tools(server.id)),
-  });
-  return (
-    <details className="rounded-xl border border-[var(--fg-08)] bg-surface-200 px-4 py-3">
-      <summary className="cursor-pointer font-headline text-sm font-medium text-cursor-dark">
-        {server.name}
-      </summary>
-      <div className="mt-3 space-y-2">
-        {isLoading && <p className="text-xs text-[var(--fg-45)]">{t("Loading...")}</p>}
-        {!isLoading && tools.length === 0 && (
-          <p className="text-xs text-[var(--fg-45)]">{t("No discovered tools")}</p>
-        )}
-        {tools.map((tool) => {
-          const input = { serverId: server.id, toolName: tool.toolName };
-          const key = toolKey(input);
-          return (
-            <label key={key} className="flex items-center gap-2 text-sm text-cursor-dark">
-              <Checkbox
-                checked={selected.has(key)}
-                onCheckedChange={() => onToggle(input)}
-                aria-label={tool.exposedName}
-              />
-              <span>{tool.exposedName}</span>
-            </label>
-          );
-        })}
-      </div>
-    </details>
-  );
-}
+const toolKey = serverToolKey;
 
 function ToolGroupEditor({
   group,
@@ -141,7 +90,13 @@ function ToolGroupEditor({
         />
         <div className="space-y-2">
           {servers.map((server) => (
-            <ServerTools key={server.id} server={server} selected={selected} onToggle={toggle} />
+            <ServerToolSelector
+              key={server.id}
+              server={server}
+              selected={selected}
+              onToggle={toggle}
+              display="exposedName"
+            />
           ))}
         </div>
         <div className="flex gap-2">
