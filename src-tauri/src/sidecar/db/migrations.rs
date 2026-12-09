@@ -52,7 +52,7 @@ pub fn run_migrations(db: &Database) -> Result<(), String> {
         CREATE TABLE IF NOT EXISTS audit_logs (
             id TEXT PRIMARY KEY,
             timestamp TEXT NOT NULL,
-            profile_id TEXT REFERENCES profiles(id),
+            profile_id TEXT REFERENCES profiles(id) ON DELETE SET NULL,
             server_id TEXT REFERENCES mcp_servers(id),
             tool_name TEXT NOT NULL,
             arguments TEXT,
@@ -186,6 +186,7 @@ pub fn run_migrations(db: &Database) -> Result<(), String> {
     ensure_column(db, "server_authorizations", "error_code", "TEXT")?;
     backfill_server_sort_order(db)?;
     normalize_audit_timestamps(db)?;
+    ensure_audit_profile_on_delete(db)?;
     // 版本号在列补齐之后才推进：迁移中途失败时下一次启动仍会重跑 ensure_column（幂等）。
     db.exec("PRAGMA user_version = 6")?;
 
@@ -226,6 +227,55 @@ fn normalize_audit_timestamps(db: &Database) -> Result<(), String> {
         }
         conn.execute_batch("PRAGMA user_version = 1")
             .map_err(|error| error.to_string())
+    })
+}
+
+fn ensure_audit_profile_on_delete(db: &Database) -> Result<(), String> {
+    let foreign_keys = db.query_all("PRAGMA foreign_key_list(audit_logs)", &[], |row| {
+        Ok((
+            row.get::<_, String>("from")?,
+            row.get::<_, String>("on_delete")?,
+        ))
+    })?;
+    if foreign_keys
+        .iter()
+        .any(|(column, action)| column == "profile_id" && action == "SET NULL")
+    {
+        return Ok(());
+    }
+    db.transaction(|conn| {
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_audit_logs_timestamp;
+             DROP INDEX IF EXISTS idx_audit_logs_tool_name;
+             DROP INDEX IF EXISTS idx_audit_logs_server_id;
+             ALTER TABLE audit_logs RENAME TO audit_logs_legacy;
+             CREATE TABLE audit_logs (
+                 id TEXT PRIMARY KEY,
+                 timestamp TEXT NOT NULL,
+                 profile_id TEXT REFERENCES profiles(id) ON DELETE SET NULL,
+                 server_id TEXT REFERENCES mcp_servers(id),
+                 tool_name TEXT NOT NULL,
+                 arguments TEXT,
+                 result TEXT,
+                 error TEXT,
+                 duration_ms INTEGER,
+                 agent_info TEXT,
+                 via TEXT NOT NULL DEFAULT 'direct',
+                 refusal TEXT
+             );
+             INSERT INTO audit_logs (
+                 id, timestamp, profile_id, server_id, tool_name, arguments, result,
+                 error, duration_ms, agent_info, via, refusal
+             )
+             SELECT id, timestamp, profile_id, server_id, tool_name, arguments, result,
+                    error, duration_ms, agent_info, via, refusal
+             FROM audit_logs_legacy;
+             DROP TABLE audit_logs_legacy;
+             CREATE INDEX idx_audit_logs_timestamp ON audit_logs(timestamp);
+             CREATE INDEX idx_audit_logs_tool_name ON audit_logs(tool_name);
+             CREATE INDEX idx_audit_logs_server_id ON audit_logs(server_id);",
+        )
+        .map_err(|error| error.to_string())
     })
 }
 
@@ -521,6 +571,56 @@ mod tests {
                 .unwrap(),
             Some(0)
         );
+    }
+
+    #[test]
+    fn legacy_audit_profile_foreign_key_is_rebuilt_without_losing_logs() {
+        let db = temp_db();
+        run_migrations(&db).unwrap();
+        db.exec(
+            "INSERT INTO profiles (id, name, is_active, created_at, updated_at)
+             VALUES ('profile', 'Profile', 0, 'now', 'now');
+             INSERT INTO audit_logs (id, timestamp, profile_id, tool_name)
+             VALUES ('log', '2026-01-01T00:00:00Z', 'profile', 'search');
+             DROP INDEX idx_audit_logs_timestamp;
+             DROP INDEX idx_audit_logs_tool_name;
+             DROP INDEX idx_audit_logs_server_id;
+             ALTER TABLE audit_logs RENAME TO audit_logs_new;
+             CREATE TABLE audit_logs (
+                 id TEXT PRIMARY KEY,
+                 timestamp TEXT NOT NULL,
+                 profile_id TEXT REFERENCES profiles(id),
+                 server_id TEXT REFERENCES mcp_servers(id),
+                 tool_name TEXT NOT NULL,
+                 arguments TEXT,
+                 result TEXT,
+                 error TEXT,
+                 duration_ms INTEGER,
+                 agent_info TEXT,
+                 via TEXT NOT NULL DEFAULT 'direct',
+                 refusal TEXT
+             );
+             INSERT INTO audit_logs SELECT * FROM audit_logs_new;
+             DROP TABLE audit_logs_new;
+             CREATE INDEX idx_audit_logs_timestamp ON audit_logs(timestamp);
+             CREATE INDEX idx_audit_logs_tool_name ON audit_logs(tool_name);
+             CREATE INDEX idx_audit_logs_server_id ON audit_logs(server_id);",
+        )
+        .unwrap();
+
+        ensure_audit_profile_on_delete(&db).unwrap();
+        db.run("DELETE FROM profiles WHERE id = 'profile'", &[])
+            .unwrap();
+        let log = db
+            .query_one(
+                "SELECT timestamp, profile_id FROM audit_logs WHERE id = 'log'",
+                &[],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(log.0, "2026-01-01T00:00:00Z");
+        assert_eq!(log.1, None);
     }
 
     #[test]

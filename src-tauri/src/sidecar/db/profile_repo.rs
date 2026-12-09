@@ -383,11 +383,6 @@ impl<'a> ProfileRepository<'a> {
             Some((_, is_active)) if is_active != 0 => Ok(RemoveResult::Active),
             Some(_) => {
                 self.db.transaction(|conn| {
-                    conn.execute(
-                        "UPDATE audit_logs SET profile_id = NULL WHERE profile_id = ?1",
-                        [id],
-                    )
-                    .map_err(|error| error.to_string())?;
                     conn.execute("DELETE FROM profiles WHERE id = ?1", [id])
                         .map_err(|error| error.to_string())?;
                     Ok(())
