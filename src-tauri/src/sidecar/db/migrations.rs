@@ -70,6 +70,23 @@ pub fn run_migrations(db: &Database) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_tool_discoveries_server_id ON tool_discoveries(server_id);
         CREATE INDEX IF NOT EXISTS idx_tool_discoveries_exposed_name ON tool_discoveries(exposed_name);
 
+        CREATE TABLE IF NOT EXISTS tool_groups (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS tool_group_items (
+            group_id TEXT NOT NULL REFERENCES tool_groups(id) ON DELETE CASCADE,
+            server_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            PRIMARY KEY (group_id, server_id, tool_name),
+            FOREIGN KEY (server_id, tool_name) REFERENCES tool_discoveries(server_id, tool_name) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_tool_group_items_tool ON tool_group_items(server_id, tool_name);
+
         CREATE TABLE IF NOT EXISTS settings (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL,

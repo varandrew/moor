@@ -98,6 +98,7 @@ pub fn create_app(state: Arc<AppState>) -> Router {
         .merge(routes::server_health::router())
         .merge(routes::updates::router())
         .merge(routes::profiles::router())
+        .merge(routes::tool_groups::router())
         .merge(routes::logs::router())
         .merge(routes::settings::router())
         .merge(routes::events::router())

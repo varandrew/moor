@@ -4,6 +4,7 @@ pub mod profile_repo;
 pub mod server_repo;
 pub mod settings_repo;
 pub mod tool_discovery_repo;
+pub mod tool_group_repo;
 
 use rusqlite::Connection;
 use std::path::Path;

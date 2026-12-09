@@ -53,6 +53,12 @@ export const routes = {
     clone: (id: string) => `/api/profiles/${pathSegment(id)}/clone`,
     bulkServerState: (id: string) => `/api/profiles/${pathSegment(id)}/servers-state`,
   },
+  toolGroups: {
+    list: () => "/api/tool-groups",
+    create: () => "/api/tool-groups",
+    update: (id: string) => `/api/tool-groups/${pathSegment(id)}`,
+    delete: (id: string) => `/api/tool-groups/${pathSegment(id)}`,
+  },
   settings: {
     get: () => "/api/settings",
     update: () => "/api/settings",

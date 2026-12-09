@@ -12,6 +12,10 @@ export const profileKeys = {
   tools: (id: string) => ["profiles", id, "tools"] as const,
 };
 
+export const toolGroupKeys = {
+  list: () => ["tool-groups"] as const,
+};
+
 export const settingKeys = {
   all: () => ["settings"] as const,
 };

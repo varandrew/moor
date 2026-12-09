@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   Server,
   FolderOpen,
+  Boxes,
   BarChart3,
   Braces,
   HelpCircle,
@@ -16,6 +17,7 @@ const navItems = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
   { to: "/servers", label: "Servers", icon: Server },
   { to: "/profiles", label: "Profiles", icon: FolderOpen },
+  { to: "/tool-groups", label: "Tool Groups", icon: Boxes },
   { to: "/logs", label: "Insights", icon: BarChart3 },
   { to: "/config", label: "Client Config", icon: Braces },
 ];

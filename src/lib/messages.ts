@@ -5,6 +5,7 @@ export const messages = {
   Dashboard: "概览",
   Servers: "服务器",
   Profiles: "配置方案",
+  "Tool Groups": "工具组",
   Insights: "运行分析",
   "Client Config": "客户端配置",
   Settings: "设置",
@@ -453,6 +454,18 @@ export const messages = {
   "Got it": "知道了",
   "Corrected by you": "你纠正过",
   "Inferred from the tool name": "根据工具名推断",
+  "Reuse named sets of tools across profiles": "在多个配置方案间复用命名工具集合",
+  "Create Tool Group": "创建工具组",
+  "Edit Tool Group": "编辑工具组",
+  "Tool Group name": "工具组名称",
+  "No discovered tools": "暂无已发现工具",
+  "No Tool Groups yet": "暂无工具组",
+  "Edit {name}": "编辑{name}",
+  "Delete {name}": "删除{name}",
+  "Delete Tool Group?": "删除工具组？",
+  "This removes only the group. Servers and tools are not affected.":
+    "仅删除工具组，不影响服务器和工具。",
+  Delete: "删除",
 } as const;
 
 export type MessageKey = keyof typeof messages;

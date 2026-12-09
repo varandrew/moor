@@ -7,4 +7,5 @@ pub mod server_authorization;
 pub mod server_health;
 pub mod servers;
 pub mod settings;
+pub mod tool_groups;
 pub mod updates;

@@ -21,6 +21,9 @@ const Profiles = lazy(() =>
 const ProfileDetail = lazy(() =>
   import("@/pages/ProfileDetail").then((module) => ({ default: module.ProfileDetail })),
 );
+const ToolGroups = lazy(() =>
+  import("@/pages/ToolGroups").then((module) => ({ default: module.ToolGroups })),
+);
 const AuditLogs = lazy(() =>
   import("@/pages/AuditLogs").then((module) => ({ default: module.AuditLogs })),
 );
@@ -75,6 +78,7 @@ const router = createBrowserRouter([
       { path: "/servers/:id", element: page(<ServerDetail />) },
       { path: "/profiles", element: page(<Profiles />) },
       { path: "/profiles/:id", element: page(<ProfileDetail />) },
+      { path: "/tool-groups", element: page(<ToolGroups />) },
       { path: "/logs", element: page(<AuditLogs />) },
       { path: "/config", element: page(<ClientConfig />) },
       { path: "/settings", element: page(<SettingsPage />) },
