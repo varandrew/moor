@@ -1,7 +1,6 @@
 //! 工具检索：策展模式下 `moor_search_tools` 的匹配、分页与审计。
 //!
-//! 协议层只负责参数校验与响应编码（见 GLOSSARY.md 的 Server Runtime），
-//! 检索逻辑与它产生的 Audit Log 归属都留在这里。
+//! 协议层只负责参数校验与响应编码，检索逻辑与它产生的 Audit Log 归属都留在这里。
 
 use crate::sidecar::db::Database;
 use crate::sidecar::services::audit_recorder::{AuditRecorder, ToolCallRecord, ToolCallVia};

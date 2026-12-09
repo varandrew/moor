@@ -902,10 +902,11 @@ process.stdin.on("data", (chunk) => {
         crate::sidecar::db::profile_repo::ProfileRepository::new(&gateway.db)
             .activate(&gateway.bound_profile_id)
             .expect("failed to hot-swap profile");
-        let active_call =
-            call_tool(&app, &active_session, "fake__alpha", serde_json::json!({})).await;
+        let (active_call, bound_call) = tokio::join!(
+            call_tool(&app, &active_session, "fake__alpha", serde_json::json!({})),
+            call_tool(&app, &bound_session, "fake__beta", serde_json::json!({}))
+        );
         assert_eq!(active_call["result"]["content"][0]["text"], "alpha");
-        let bound_call = call_tool(&app, &bound_session, "fake__beta", serde_json::json!({})).await;
         assert_eq!(bound_call["result"]["content"][0]["text"], "beta");
         assert_eq!(
             search_tool_names(&app, &active_session).await,
@@ -1285,6 +1286,38 @@ process.stdin.on("data", (chunk) => {
         );
 
         let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[tokio::test]
+    async fn profile_edit_notifies_bound_session() {
+        let gateway = start_profile_gateway().await;
+        let app = Router::new()
+            .route("/mcp", axum::routing::any(handle_mcp_request))
+            .with_state(gateway.state.clone());
+        let bound_session =
+            initialize_session(&app, &format!("/mcp?profile={}", gateway.active_profile_id)).await;
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/mcp")
+                    .header(header::ACCEPT, "text/event-stream")
+                    .header(MCP_SESSION_ID_HEADER, bound_session)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("stream should open");
+        let mut stream = response.into_body().into_data_stream();
+        gateway.state.event_bus.emit(Evt::ToolsChanged {
+            reason: "governance".into(),
+        });
+        let frame = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("bound session should receive profile edits")
+            .expect("stream should yield a frame")
+            .expect("frame should be readable");
+        assert!(String::from_utf8_lossy(&frame).contains("notifications/tools/list_changed"));
     }
 
     #[tokio::test]
