@@ -14,6 +14,11 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 
 const MCP_SESSION_ID_HEADER: &str = "mcp-session-id";
 
+#[derive(serde::Deserialize)]
+struct McpQuery {
+    profile: Option<String>,
+}
+
 /// Total GET SSE stream lifetime; the server closes the stream afterwards and
 /// clients are expected to reconnect (MCP Streamable HTTP spec).
 const SSE_STREAM_MAX_LIFETIME: Duration = Duration::from_secs(30 * 60);
@@ -200,13 +205,10 @@ async fn handle_mcp_delete(state: Arc<AppState>, headers: &HeaderMap) -> Respons
 }
 
 async fn handle_mcp_post(state: Arc<AppState>, req: axum::extract::Request) -> Response {
-    let requested_profile_id = req.uri().query().and_then(|query| {
-        query.split('&').find_map(|pair| {
-            pair.strip_prefix("profile=")
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-        })
-    });
+    let requested_profile_id = match axum::extract::Query::<McpQuery>::try_from_uri(req.uri()) {
+        Ok(query) => query.0.profile.filter(|profile_id| !profile_id.is_empty()),
+        Err(_) => return (StatusCode::BAD_REQUEST, "Invalid Profile query").into_response(),
+    };
     let headers = req.headers().clone();
     let accept = headers
         .get(header::ACCEPT)
@@ -848,7 +850,7 @@ process.stdin.on("data", (chunk) => {
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
-                    .uri("/mcp?profile=missing")
+                    .uri("/mcp?profile=missing%2Fprofile")
                     .header(header::CONTENT_TYPE, "application/json")
                     .header(header::ACCEPT, "application/json")
                     .body(Body::from(initialize_request_body()))
@@ -864,7 +866,10 @@ process.stdin.on("data", (chunk) => {
             .expect("body should be readable");
         let value: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON");
         assert_eq!(value["error"]["code"], jsonrpc::INVALID_PARAMS);
-        assert_eq!(value["error"]["message"], "Unknown Profile: missing");
+        assert_eq!(
+            value["error"]["message"],
+            "Unknown Profile: missing/profile"
+        );
         let _ = std::fs::remove_dir_all(data_dir);
     }
 
