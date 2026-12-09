@@ -3,11 +3,15 @@ import type { RiskPolicy, ToolDetail } from "./tool.js";
 
 /** Profile 的曝光模式：全量直出，或只直出置顶工具。 */
 export type ExposureMode = "direct" | "curated";
+export type MembershipMode = "legacy" | "composed";
 
 export interface ProfileUpdateInput {
   name?: string;
   exposureMode?: ExposureMode;
   riskPolicy?: RiskPolicy;
+  membershipMode?: MembershipMode;
+  toolGroupIds?: string[];
+  manualTools?: Array<{ serverId: string; toolName: string }>;
   initialPins?: Array<{ serverId: string; toolName: string }>;
 }
 
@@ -19,6 +23,9 @@ export interface Profile {
   exposureMode: ExposureMode;
   /** advisory = 只标记；block_destructive = 拒绝破坏性工具。 */
   riskPolicy: RiskPolicy;
+  membershipMode?: MembershipMode;
+  toolGroupIds?: string[];
+  manualTools?: Array<{ serverId: string; toolName: string }>;
   serverCount?: number;
   createdAt: string;
   updatedAt: string;

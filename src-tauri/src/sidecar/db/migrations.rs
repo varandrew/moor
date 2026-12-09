@@ -87,6 +87,22 @@ pub fn run_migrations(db: &Database) -> Result<(), String> {
 
         CREATE INDEX IF NOT EXISTS idx_tool_group_items_tool ON tool_group_items(server_id, tool_name);
 
+        CREATE TABLE IF NOT EXISTS profile_tools (
+            profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+            server_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            PRIMARY KEY (profile_id, server_id, tool_name),
+            FOREIGN KEY (server_id, tool_name) REFERENCES tool_discoveries(server_id, tool_name) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS profile_groups (
+            profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+            group_id TEXT NOT NULL REFERENCES tool_groups(id) ON DELETE CASCADE,
+            PRIMARY KEY (profile_id, group_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_profile_groups_group ON profile_groups(group_id);
+
         CREATE TABLE IF NOT EXISTS settings (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL,
@@ -119,6 +135,12 @@ pub fn run_migrations(db: &Database) -> Result<(), String> {
         "profile_servers",
         "pinned_tools",
         "TEXT NOT NULL DEFAULT '[]'",
+    )?;
+    ensure_column(
+        db,
+        "profiles",
+        "membership_mode",
+        "TEXT NOT NULL DEFAULT 'legacy'",
     )?;
     ensure_column(
         db,

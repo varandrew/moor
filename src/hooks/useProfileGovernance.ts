@@ -11,6 +11,7 @@ import { routes } from "@/lib/api-routes";
 import { profileKeys, serverKeys } from "@/lib/query-keys";
 import type {
   ExposureMode,
+  MembershipMode,
   ProfileDetail,
   ProfileServerUpsert,
   ProfileUpdateInput,
@@ -120,6 +121,7 @@ export async function applyChange(
       if (change.kind === "profile") {
         await Promise.all([
           client.invalidateQueries({ queryKey: profileKeys.list() }),
+          client.invalidateQueries({ queryKey: profileKeys.detail(profileId!) }),
           client.invalidateQueries({ queryKey: serverKeys.list() }),
         ]);
         return;
@@ -177,6 +179,21 @@ export function useProfileGovernance(profileId: string | undefined) {
     setRiskPolicy: async (riskPolicy: RiskPolicy) => {
       try {
         await applyChange(client, profileId, { kind: "profile", updates: { riskPolicy } });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    setComposition: async (
+      membershipMode: MembershipMode,
+      toolGroupIds: string[],
+      manualTools: ToolSelection[],
+    ) => {
+      try {
+        await applyChange(client, profileId, {
+          kind: "profile",
+          updates: { membershipMode, toolGroupIds, manualTools },
+        });
         return true;
       } catch {
         return false;

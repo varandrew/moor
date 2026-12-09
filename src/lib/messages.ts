@@ -466,6 +466,12 @@ export const messages = {
   "This removes only the group. Servers and tools are not affected.":
     "仅删除工具组，不影响服务器和工具。",
   Delete: "删除",
+  "Tool Membership": "工具成员",
+  "All enabled server tools": "启用服务器的全部工具",
+  "Manual tools and Tool Groups": "手工工具与工具组",
+  "Manual tools": "手工工具",
+  "Failed to save Tool Membership": "保存工具成员失败",
+  "Save Tool Membership": "保存工具成员",
 } as const;
 
 export type MessageKey = keyof typeof messages;

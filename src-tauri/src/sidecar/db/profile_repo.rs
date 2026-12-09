@@ -12,6 +12,9 @@ pub struct Profile {
     pub exposure_mode: String,
     /// `advisory`（只标记）或 `block_destructive`（拒绝破坏性工具）。
     pub risk_policy: String,
+    pub membership_mode: String,
+    pub tool_group_ids: Vec<String>,
+    pub manual_tools: Vec<InitialPin>,
     pub server_count: Option<i64>,
     pub created_at: String,
     pub updated_at: String,
@@ -39,10 +42,13 @@ pub struct ProfileUpdate<'a> {
     pub name: Option<&'a str>,
     pub exposure_mode: Option<&'a str>,
     pub risk_policy: Option<&'a str>,
+    pub membership_mode: Option<&'a str>,
+    pub tool_group_ids: Option<&'a [String]>,
+    pub manual_tools: Option<&'a [InitialPin]>,
     pub initial_pins: Option<&'a [InitialPin]>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitialPin {
     pub server_id: String,
@@ -96,6 +102,9 @@ fn map_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
         is_active: is_active != 0,
         exposure_mode: row.get("exposure_mode")?,
         risk_policy: row.get("risk_policy")?,
+        membership_mode: row.get("membership_mode")?,
+        tool_group_ids: vec![],
+        manual_tools: vec![],
         server_count,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
@@ -148,7 +157,7 @@ impl<'a> ProfileRepository<'a> {
     }
 
     pub fn find_by_id(&self, id: &str) -> Result<Option<Profile>, String> {
-        self.db.query_one(
+        let profile = self.db.query_one(
             "SELECT p.*, COUNT(ps.server_id) as server_count
              FROM profiles p
              LEFT JOIN profile_servers ps ON p.id = ps.profile_id
@@ -156,7 +165,24 @@ impl<'a> ProfileRepository<'a> {
              GROUP BY p.id",
             &[&id],
             map_profile,
-        )
+        )?;
+        profile
+            .map(|profile| self.with_composition(profile))
+            .transpose()
+    }
+
+    fn with_composition(&self, mut profile: Profile) -> Result<Profile, String> {
+        profile.tool_group_ids = self.db.query_all(
+            "SELECT group_id FROM profile_groups WHERE profile_id = ?1 ORDER BY group_id",
+            &[&profile.id],
+            |row| row.get(0),
+        )?;
+        profile.manual_tools = self.db.query_all(
+            "SELECT server_id, tool_name FROM profile_tools WHERE profile_id = ?1 ORDER BY server_id, tool_name",
+            &[&profile.id],
+            |row| Ok(InitialPin { server_id: row.get(0)?, tool_name: row.get(1)? }),
+        )?;
+        Ok(profile)
     }
 
     pub fn find_active_id(&self) -> Result<Option<String>, String> {
@@ -215,6 +241,32 @@ impl<'a> ProfileRepository<'a> {
                     "UPDATE profiles SET name = COALESCE(?1, name), exposure_mode = COALESCE(?2, exposure_mode), risk_policy = COALESCE(?3, risk_policy), updated_at = ?4 WHERE id = ?5",
                     rusqlite::params![update.name, update.exposure_mode, update.risk_policy, chrono::Utc::now().to_rfc3339(), id],
                 ).map_err(|e| e.to_string())?;
+            }
+            if let Some(mode) = update.membership_mode {
+                conn.execute(
+                    "UPDATE profiles SET membership_mode = ?2, updated_at = ?3 WHERE id = ?1",
+                    rusqlite::params![id, mode, chrono::Utc::now().to_rfc3339()],
+                ).map_err(|e| e.to_string())?;
+            }
+            if let Some(group_ids) = update.tool_group_ids {
+                conn.execute("DELETE FROM profile_groups WHERE profile_id = ?1", [id])
+                    .map_err(|e| e.to_string())?;
+                for group_id in group_ids {
+                    conn.execute(
+                        "INSERT INTO profile_groups (profile_id, group_id) VALUES (?1, ?2)",
+                        rusqlite::params![id, group_id],
+                    ).map_err(|e| e.to_string())?;
+                }
+            }
+            if let Some(manual_tools) = update.manual_tools {
+                conn.execute("DELETE FROM profile_tools WHERE profile_id = ?1", [id])
+                    .map_err(|e| e.to_string())?;
+                for tool in manual_tools {
+                    conn.execute(
+                        "INSERT INTO profile_tools (profile_id, server_id, tool_name) VALUES (?1, ?2, ?3)",
+                        rusqlite::params![id, &tool.server_id, &tool.tool_name],
+                    ).map_err(|e| e.to_string())?;
+                }
             }
             conn.query_row(
                 "SELECT p.*, COUNT(ps.server_id) as server_count FROM profiles p LEFT JOIN profile_servers ps ON p.id = ps.profile_id WHERE p.id = ?1 GROUP BY p.id",
@@ -360,7 +412,7 @@ impl<'a> ProfileRepository<'a> {
         })
     }
 
-    /// 克隆 profile：复制全部 profile_servers（enabled + disabled_tools），新 profile 恒为非激活。
+    /// 克隆 profile：复制成员模式、组引用、手工 Tool 与 profile_servers，新 profile 恒为非激活。
     /// 「从现有 profile 创建」入口的唯一数据路径。不存在时返回 None。
     pub fn clone_profile(
         &self,
@@ -379,8 +431,8 @@ impl<'a> ProfileRepository<'a> {
         let now = chrono::Utc::now().to_rfc3339();
         self.db.transaction(|conn| {
             conn.execute(
-                "INSERT INTO profiles (id, name, is_active, exposure_mode, risk_policy, created_at, updated_at)
-                 SELECT ?1, ?2, 0, exposure_mode, risk_policy, ?3, ?3 FROM profiles WHERE id = ?4",
+                "INSERT INTO profiles (id, name, is_active, exposure_mode, risk_policy, membership_mode, created_at, updated_at)
+                 SELECT ?1, ?2, 0, exposure_mode, risk_policy, membership_mode, ?3, ?3 FROM profiles WHERE id = ?4",
                 rusqlite::params![&id, &new_name, &now, &source_id],
             )
             .map_err(|e| e.to_string())?;
@@ -390,6 +442,16 @@ impl<'a> ProfileRepository<'a> {
                 rusqlite::params![&id, &source_id],
             )
             .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO profile_tools (profile_id, server_id, tool_name)
+                 SELECT ?1, server_id, tool_name FROM profile_tools WHERE profile_id = ?2",
+                rusqlite::params![&id, &source_id],
+            ).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO profile_groups (profile_id, group_id)
+                 SELECT ?1, group_id FROM profile_groups WHERE profile_id = ?2",
+                rusqlite::params![&id, &source_id],
+            ).map_err(|e| e.to_string())?;
             Ok(())
         })?;
         self.find_by_id(&id)

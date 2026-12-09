@@ -23,6 +23,7 @@ export type {
 } from "./scanned.js";
 export type {
   ExposureMode,
+  MembershipMode,
   Profile,
   ProfileDetail,
   ProfileServerState,

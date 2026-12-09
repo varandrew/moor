@@ -52,6 +52,11 @@ async fn create(
     let group = ToolGroupRepository::new(&state.db)
         .create(name, input.tools.as_deref().unwrap_or_default())
         .map_err(map_error)?;
+    state
+        .event_bus
+        .emit(crate::sidecar::services::event_bus::Evt::ToolsChanged {
+            reason: "tool_group".into(),
+        });
     Ok((StatusCode::CREATED, Json(group)))
 }
 
@@ -67,6 +72,11 @@ async fn update(
     let group = ToolGroupRepository::new(&state.db)
         .update(&id, name, input.tools.as_deref().unwrap_or_default())
         .map_err(map_error)?;
+    state
+        .event_bus
+        .emit(crate::sidecar::services::event_bus::Evt::ToolsChanged {
+            reason: "tool_group".into(),
+        });
     Ok(Json(group))
 }
 
@@ -77,6 +87,11 @@ async fn remove(
     ToolGroupRepository::new(&state.db)
         .remove(&id)
         .map_err(map_error)?;
+    state
+        .event_bus
+        .emit(crate::sidecar::services::event_bus::Evt::ToolsChanged {
+            reason: "tool_group".into(),
+        });
     Ok(Json(serde_json::json!({"success": true})))
 }
 

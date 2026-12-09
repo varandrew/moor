@@ -88,12 +88,23 @@ impl ProfileService {
                 ));
             }
         }
+        if let Some(mode) = update.membership_mode {
+            if !matches!(mode, "legacy" | "composed") {
+                return Err(ProfileServiceError::Validation(
+                    "membershipMode must be legacy or composed".into(),
+                ));
+            }
+        }
         if update.initial_pins.is_some() && update.exposure_mode != Some("curated") {
             return Err(ProfileServiceError::Validation(
                 "initialPins requires curated exposureMode".into(),
             ));
         }
-        let touches_exposure = update.exposure_mode.is_some() || update.risk_policy.is_some();
+        let touches_exposure = update.exposure_mode.is_some()
+            || update.risk_policy.is_some()
+            || update.membership_mode.is_some()
+            || update.tool_group_ids.is_some()
+            || update.manual_tools.is_some();
         let profile = match ProfileRepository::new(db)
             .update(id, update)
             .map_err(ProfileServiceError::Internal)?

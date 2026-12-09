@@ -25,6 +25,7 @@ import { PageLoading } from "@/components/shared/PageLoading";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { cn } from "@/lib/utils";
 import { PinPicker } from "@/components/shared/PinPicker";
+import { ProfileCompositionCard } from "@/components/profiles/ProfileCompositionCard";
 import { RiskBadge } from "@/components/shared/RiskBadge";
 import {
   CURATION_HINT_STORAGE_KEY,
@@ -129,6 +130,8 @@ export function ProfileDetail() {
           )}
         </CardContent>
       </Card>
+
+      <ProfileCompositionCard profile={profile} />
 
       {/* Tool Governance */}
       <ToolGovernanceCard

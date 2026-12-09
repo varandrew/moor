@@ -789,10 +789,39 @@ process.stdin.on("data", (chunk) => {
         let value: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON");
         value["result"]["tools"]
             .as_array()
-            .expect("tools should be an array")
+            .unwrap_or_else(|| panic!("tools should be an array: {value}"))
             .iter()
             .map(|tool| tool["name"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    async fn json_request(
+        app: &Router,
+        method: Method,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> serde_json::Value {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-moor-token", "test-token")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .expect("API request should succeed");
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable");
+        if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes).expect("valid JSON")
+        }
     }
 
     async fn call_tool(
@@ -866,6 +895,174 @@ process.stdin.on("data", (chunk) => {
             .await
             .expect("body should be readable");
         serde_json::from_slice(&body).expect("valid JSON")
+    }
+
+    #[tokio::test]
+    async fn composed_profile_unions_and_hot_updates_group_membership() {
+        let gateway = start_profile_gateway().await;
+        let app = crate::sidecar::http::create_app(gateway.state.clone());
+        let bound_session =
+            initialize_session(&app, &format!("/mcp?profile={}", gateway.bound_profile_id)).await;
+        crate::sidecar::db::profile_repo::ProfileRepository::new(&gateway.db)
+            .upsert_profile_server(
+                &gateway.bound_profile_id,
+                &gateway.server_id,
+                None,
+                Some(&vec![]),
+            )
+            .expect("failed to clear bound deny list");
+        let group = json_request(
+            &app,
+            Method::POST,
+            "/api/tool-groups",
+            serde_json::json!({"name": "Shared", "tools": [
+                {"serverId": gateway.server_id, "toolName": "alpha"},
+                {"serverId": gateway.server_id, "toolName": "beta"}
+            ]}),
+        )
+        .await;
+        let group_id = group["id"].as_str().unwrap();
+        let profile_uri = format!("/api/profiles/{}", gateway.bound_profile_id);
+        let updated = json_request(
+            &app,
+            Method::PUT,
+            &profile_uri,
+            serde_json::json!({
+                "membershipMode": "composed",
+                "toolGroupIds": [group_id],
+                "manualTools": [
+                    {"serverId": gateway.server_id, "toolName": "alpha"},
+                    {"serverId": gateway.server_id, "toolName": "gamma"}
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(updated["membershipMode"], "composed", "{updated}");
+        assert_eq!(
+            listed_tool_names(&app, &bound_session).await,
+            ["fake__alpha", "fake__beta", "fake__gamma"]
+        );
+        let beta = call_tool(&app, &bound_session, "fake__beta", serde_json::json!({})).await;
+        assert_eq!(beta["result"]["content"][0]["text"], "beta");
+        assert_eq!(search_tool_names(&app, &bound_session).await.len(), 3);
+        json_request(
+            &app,
+            Method::PUT,
+            &profile_uri,
+            serde_json::json!({"exposureMode": "curated", "riskPolicy": "block_destructive"}),
+        )
+        .await;
+        crate::sidecar::db::tool_discovery_repo::ToolDiscoveryRepository::new(&gateway.db)
+            .set_tool_risk(
+                &gateway.server_id,
+                "gamma",
+                crate::sidecar::services::tool_risk::RiskLevel::Destructive,
+            )
+            .expect("failed to mark gamma destructive");
+        json_request(
+            &app,
+            Method::PUT,
+            &format!("/api/profiles/{}/servers-state", gateway.bound_profile_id),
+            serde_json::json!({"updates": [{
+                "serverId": gateway.server_id,
+                "disabledTools": ["alpha"],
+                "pinnedTools": ["beta"]
+            }]}),
+        )
+        .await;
+        let governed = listed_tool_names(&app, &bound_session).await;
+        assert_eq!(
+            governed
+                .iter()
+                .filter(|name| name.starts_with("fake__"))
+                .count(),
+            1
+        );
+        assert!(governed.contains(&"fake__beta".to_string()));
+        assert_eq!(
+            search_tool_names(&app, &bound_session).await,
+            ["fake__beta"]
+        );
+        let denied = call_tool(&app, &bound_session, "fake__gamma", serde_json::json!({})).await;
+        assert_eq!(denied["error"]["code"], jsonrpc::POLICY_DENIED);
+        json_request(
+            &app,
+            Method::PUT,
+            &profile_uri,
+            serde_json::json!({"exposureMode": "direct", "riskPolicy": "advisory"}),
+        )
+        .await;
+        crate::sidecar::db::tool_discovery_repo::ToolDiscoveryRepository::new(&gateway.db)
+            .set_tool_risk(
+                &gateway.server_id,
+                "gamma",
+                crate::sidecar::services::tool_risk::RiskLevel::Safe,
+            )
+            .expect("failed to mark gamma safe");
+        json_request(
+            &app,
+            Method::PUT,
+            &format!("/api/profiles/{}/servers-state", gateway.bound_profile_id),
+            serde_json::json!({"updates": [{
+                "serverId": gateway.server_id,
+                "disabledTools": [],
+                "pinnedTools": []
+            }]}),
+        )
+        .await;
+
+        json_request(
+            &app,
+            Method::PUT,
+            &format!("/api/tool-groups/{group_id}"),
+            serde_json::json!({"name": "Shared", "tools": [
+                {"serverId": gateway.server_id, "toolName": "alpha"}
+            ]}),
+        )
+        .await;
+        assert_eq!(
+            listed_tool_names(&app, &bound_session).await,
+            ["fake__alpha", "fake__gamma"]
+        );
+        let rejected = call_tool(&app, &bound_session, "fake__beta", serde_json::json!({})).await;
+        assert_eq!(rejected["error"]["code"], jsonrpc::INVALID_PARAMS);
+        json_request(
+            &app,
+            Method::PUT,
+            &profile_uri,
+            serde_json::json!({"manualTools": [
+                {"serverId": gateway.server_id, "toolName": "gamma"}
+            ]}),
+        )
+        .await;
+        json_request(
+            &app,
+            Method::DELETE,
+            &format!("/api/tool-groups/{group_id}"),
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(
+            listed_tool_names(&app, &bound_session).await,
+            ["fake__gamma"]
+        );
+
+        json_request(
+            &app,
+            Method::PUT,
+            &profile_uri,
+            serde_json::json!({
+                "membershipMode": "composed",
+                "exposureMode": "curated",
+                "toolGroupIds": [],
+                "manualTools": []
+            }),
+        )
+        .await;
+        let empty = listed_tool_names(&app, &bound_session).await;
+        assert_eq!(empty.len(), 2);
+        assert!(empty.contains(&"moor_search_tools".to_string()));
+        assert!(empty.contains(&"moor_call_tool".to_string()));
     }
 
     #[tokio::test]

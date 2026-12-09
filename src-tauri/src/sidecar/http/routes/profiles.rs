@@ -76,6 +76,9 @@ struct UpdateBody {
     name: Option<String>,
     exposure_mode: Option<String>,
     risk_policy: Option<String>,
+    membership_mode: Option<String>,
+    tool_group_ids: Option<Vec<String>>,
+    manual_tools: Option<Vec<crate::sidecar::db::profile_repo::InitialPin>>,
     initial_pins: Option<Vec<crate::sidecar::db::profile_repo::InitialPin>>,
 }
 
@@ -92,6 +95,9 @@ async fn update(
             name: body.name.as_deref(),
             exposure_mode: body.exposure_mode.as_deref(),
             risk_policy: body.risk_policy.as_deref(),
+            membership_mode: body.membership_mode.as_deref(),
+            tool_group_ids: body.tool_group_ids.as_deref(),
+            manual_tools: body.manual_tools.as_deref(),
             initial_pins: body.initial_pins.as_deref(),
         },
     )
