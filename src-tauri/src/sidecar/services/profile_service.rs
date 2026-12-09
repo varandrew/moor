@@ -88,13 +88,6 @@ impl ProfileService {
                 ));
             }
         }
-        if let Some(mode) = update.membership_mode {
-            if !matches!(mode, "legacy" | "composed") {
-                return Err(ProfileServiceError::Validation(
-                    "membershipMode must be legacy or composed".into(),
-                ));
-            }
-        }
         if update.initial_pins.is_some() && update.exposure_mode != Some("curated") {
             return Err(ProfileServiceError::Validation(
                 "initialPins requires curated exposureMode".into(),
@@ -116,6 +109,16 @@ impl ProfileService {
             ProfileUpdateResult::ServerNotInProfile(id) => {
                 return Err(ProfileServiceError::Validation(format!(
                     "Server {id} not found in profile"
+                )))
+            }
+            ProfileUpdateResult::ToolGroupNotFound(id) => {
+                return Err(ProfileServiceError::Validation(format!(
+                    "Unknown Tool Group: {id}"
+                )))
+            }
+            ProfileUpdateResult::ToolNotFound(id) => {
+                return Err(ProfileServiceError::Validation(format!(
+                    "Unknown Tool: {id}"
                 )))
             }
         };

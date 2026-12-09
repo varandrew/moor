@@ -101,6 +101,22 @@ async fn snippets_handler(
     let mut base_url = reqwest::Url::parse(&format!("http://127.0.0.1:{}/mcp", state.port))
         .map_err(|error| AppError::internal(error.to_string()))?;
     if let Some(profile_id) = query.profile_id.filter(|id| !id.is_empty()) {
+        match crate::sidecar::db::profile_repo::ProfileRepository::new(&state.db)
+            .exists(&profile_id)
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(AppError::validation(format!(
+                    "Unknown Profile: {profile_id}"
+                )))
+            }
+            Err(error) => {
+                return Err(AppError::internal_public(
+                    error,
+                    "Failed to validate the selected Profile.",
+                ))
+            }
+        }
         base_url
             .query_pairs_mut()
             .append_pair("profile", &profile_id);
@@ -258,6 +274,10 @@ mod tests {
 
         let data_dir = temp_data_dir("snippets-profile");
         let state = test_state(data_dir.clone());
+        state.db.run(
+            "INSERT INTO profiles (id, name, is_active, created_at, updated_at) VALUES ('profile-123', 'Selected', 0, 'now', 'now')",
+            &[],
+        ).expect("failed to seed selected profile");
         let response = crate::sidecar::http::create_app(state)
             .oneshot(
                 Request::builder()
@@ -294,6 +314,33 @@ mod tests {
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[tokio::test]
+    async fn snippets_reject_an_unknown_profile() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+
+        let data_dir = temp_data_dir("snippets-unknown-profile");
+        let state = test_state(data_dir.clone());
+        let response = crate::sidecar::http::create_app(state)
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/import/snippets?profile_id=missing")
+                    .header("x-moor-token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("snippets request should succeed");
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should be readable");
+        let value: Value = serde_json::from_slice(&body).expect("valid JSON");
+        assert_eq!(value["error"]["message"], "Unknown Profile: missing");
         let _ = std::fs::remove_dir_all(data_dir);
     }
 

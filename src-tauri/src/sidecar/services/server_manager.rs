@@ -72,6 +72,8 @@ impl std::fmt::Display for ToolRefreshError {
 
 #[derive(Debug)]
 pub enum ToolCallError {
+    /// 会话绑定的 Profile 已不存在。
+    ProfileNotFound(String),
     /// 工具不存在，或在 Profile 的禁用清单里。
     InvalidTool(String),
     /// 风险策略拒绝：调用方需要把等级与建议透给 Agent。
@@ -93,7 +95,8 @@ pub enum ToolCallError {
 impl std::fmt::Display for ToolCallError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidTool(message)
+            Self::ProfileNotFound(message)
+            | Self::InvalidTool(message)
             | Self::ServerUnavailable(message)
             | Self::Timeout(message)
             | Self::Execution(message) => formatter.write_str(message),
@@ -673,10 +676,10 @@ impl ServerManager {
         let Some(profile_id) = profile_id else {
             return self.tool_exposure().await;
         };
-        match ProfileRepository::new(&self.db).find_by_id(profile_id) {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                return Err(ToolCallError::Execution(format!(
+        match ProfileRepository::new(&self.db).exists(profile_id) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(ToolCallError::ProfileNotFound(format!(
                     "Profile not found: {profile_id}"
                 )))
             }
@@ -1861,7 +1864,9 @@ process.stdin.on("data", (chunk) => {{
             .update(
                 &composed.id,
                 crate::sidecar::db::profile_repo::ProfileUpdate {
-                    membership_mode: Some("composed"),
+                    membership_mode: Some(
+                        crate::sidecar::db::profile_repo::MembershipMode::Composed,
+                    ),
                     tool_group_ids: Some(&[group.id]),
                     manual_tools: Some(&manual_tools),
                     ..Default::default()
@@ -1916,7 +1921,10 @@ process.stdin.on("data", (chunk) => {{
 
         manager.start_auto_start_servers().await;
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert_eq!(manager.get_server(&good_id).await.unwrap().status, "running");
+        assert_eq!(
+            manager.get_server(&good_id).await.unwrap().status,
+            "running"
+        );
         assert_eq!(manager.get_server(&bad_id).await.unwrap().status, "error");
         let _ = std::fs::remove_dir_all(data_dir);
     }

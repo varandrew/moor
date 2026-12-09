@@ -302,10 +302,10 @@ async fn handle_mcp_post(state: Arc<AppState>, req: axum::extract::Request) -> R
     let new_session_id = if method == "initialize" {
         if let Some(profile_id) = requested_profile_id.as_deref() {
             match crate::sidecar::db::profile_repo::ProfileRepository::new(&state.db)
-                .find_by_id(profile_id)
+                .exists(profile_id)
             {
-                Ok(Some(_)) => {}
-                Ok(None) => {
+                Ok(true) => {}
+                Ok(false) => {
                     return build_post_response(
                         jsonrpc::make_error(
                             id,
@@ -923,6 +923,28 @@ process.stdin.on("data", (chunk) => {
         .await;
         let group_id = group["id"].as_str().unwrap();
         let profile_uri = format!("/api/profiles/{}", gateway.bound_profile_id);
+        let invalid_group = json_request(
+            &app,
+            Method::PUT,
+            &profile_uri,
+            serde_json::json!({"toolGroupIds": ["missing"]}),
+        )
+        .await;
+        assert_eq!(invalid_group["error"]["code"], "VALIDATION_ERROR");
+        let invalid_tool = json_request(
+            &app,
+            Method::PUT,
+            &profile_uri,
+            serde_json::json!({"manualTools": [
+                {"serverId": gateway.server_id, "toolName": "missing"}
+            ]}),
+        )
+        .await;
+        assert_eq!(invalid_tool["error"]["code"], "VALIDATION_ERROR");
+        let unchanged =
+            json_request(&app, Method::GET, &profile_uri, serde_json::Value::Null).await;
+        assert_eq!(unchanged["membershipMode"], "legacy");
+        assert_eq!(unchanged["toolGroupIds"].as_array().unwrap().len(), 0);
         let legacy = json_request(
             &app,
             Method::PUT,
@@ -933,6 +955,15 @@ process.stdin.on("data", (chunk) => {
         assert_eq!(legacy["membershipMode"], "legacy", "{legacy}");
         assert_eq!(legacy["toolGroupIds"].as_array().unwrap().len(), 1);
         assert_eq!(legacy["manualTools"].as_array().unwrap().len(), 0);
+        let profiles =
+            json_request(&app, Method::GET, "/api/profiles", serde_json::Value::Null).await;
+        let listed_profile = profiles
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|profile| profile["id"] == gateway.bound_profile_id)
+            .expect("bound profile should be listed");
+        assert_eq!(listed_profile["toolGroupIds"].as_array().unwrap().len(), 1);
         assert_eq!(
             listed_tool_names(&app, &bound_session).await,
             ["fake__alpha", "fake__beta", "fake__gamma"]
@@ -1220,7 +1251,7 @@ process.stdin.on("data", (chunk) => {
             .remove(&gateway.bound_profile_id)
             .expect("failed to delete bound profile");
         let deleted = call_tool(&app, &bound_session, "fake__beta", serde_json::json!({})).await;
-        assert_eq!(deleted["error"]["code"], jsonrpc::INTERNAL_ERROR);
+        assert_eq!(deleted["error"]["code"], jsonrpc::INVALID_PARAMS);
         assert!(deleted["error"]["message"]
             .as_str()
             .unwrap_or_default()

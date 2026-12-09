@@ -58,11 +58,12 @@ export function ClientConfig() {
   const [selectedProfileId, setSelectedProfileId] = useState("active");
   const { profiles } = useProfiles();
   const activeProfile = profiles.find((profile) => profile.isActive);
-  const displayedProfile =
-    selectedProfileId === "active"
-      ? activeProfile
-      : profiles.find((profile) => profile.id === selectedProfileId);
-  const profileId = selectedProfileId === "active" ? undefined : selectedProfileId;
+  const profileId = selectedProfileId.startsWith("profile:")
+    ? selectedProfileId.slice("profile:".length)
+    : undefined;
+  const displayedProfile = profileId
+    ? profiles.find((profile) => profile.id === profileId)
+    : activeProfile;
   const {
     data: snippets,
     isPending,
@@ -91,7 +92,7 @@ export function ClientConfig() {
           <SelectContent>
             <SelectItem value="active">{t("Active Profile")}</SelectItem>
             {profiles.map((profile) => (
-              <SelectItem key={profile.id} value={profile.id}>
+              <SelectItem key={profile.id} value={`profile:${profile.id}`}>
                 {profile.name}
               </SelectItem>
             ))}

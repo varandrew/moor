@@ -2,6 +2,29 @@ use super::Database;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MembershipMode {
+    Legacy,
+    Composed,
+}
+
+impl MembershipMode {
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "composed" => Self::Composed,
+            _ => Self::Legacy,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Legacy => "legacy",
+            Self::Composed => "composed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
@@ -12,7 +35,7 @@ pub struct Profile {
     pub exposure_mode: String,
     /// `advisory`（只标记）或 `block_destructive`（拒绝破坏性工具）。
     pub risk_policy: String,
-    pub membership_mode: String,
+    pub membership_mode: MembershipMode,
     pub tool_group_ids: Vec<String>,
     pub manual_tools: Vec<InitialPin>,
     pub server_count: Option<i64>,
@@ -42,7 +65,7 @@ pub struct ProfileUpdate<'a> {
     pub name: Option<&'a str>,
     pub exposure_mode: Option<&'a str>,
     pub risk_policy: Option<&'a str>,
-    pub membership_mode: Option<&'a str>,
+    pub membership_mode: Option<MembershipMode>,
     pub tool_group_ids: Option<&'a [String]>,
     pub manual_tools: Option<&'a [InitialPin]>,
     pub initial_pins: Option<&'a [InitialPin]>,
@@ -59,6 +82,8 @@ pub enum ProfileUpdateResult {
     Updated(Profile),
     NotFound,
     ServerNotInProfile(String),
+    ToolGroupNotFound(String),
+    ToolNotFound(String),
 }
 
 /// 批量 upsert 的单项输入：enabled 与 disabled_tools 均为可选补丁，语义与单条接口一致。
@@ -102,7 +127,7 @@ fn map_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
         is_active: is_active != 0,
         exposure_mode: row.get("exposure_mode")?,
         risk_policy: row.get("risk_policy")?,
-        membership_mode: row.get("membership_mode")?,
+        membership_mode: MembershipMode::from_db(&row.get::<_, String>("membership_mode")?),
         tool_group_ids: vec![],
         manual_tools: vec![],
         server_count,
@@ -145,7 +170,7 @@ impl<'a> ProfileRepository<'a> {
     }
 
     pub fn find_all(&self) -> Result<Vec<Profile>, String> {
-        self.db.query_all(
+        let profiles = self.db.query_all(
             "SELECT p.*, COUNT(ps.server_id) as server_count
              FROM profiles p
              LEFT JOIN profile_servers ps ON p.id = ps.profile_id
@@ -153,7 +178,11 @@ impl<'a> ProfileRepository<'a> {
              ORDER BY p.created_at DESC",
             &[],
             map_profile,
-        )
+        )?;
+        profiles
+            .into_iter()
+            .map(|profile| self.with_composition(profile))
+            .collect()
     }
 
     pub fn find_by_id(&self, id: &str) -> Result<Option<Profile>, String> {
@@ -185,6 +214,15 @@ impl<'a> ProfileRepository<'a> {
         Ok(profile)
     }
 
+    pub fn exists(&self, id: &str) -> Result<bool, String> {
+        Ok(self
+            .db
+            .query_one("SELECT 1 FROM profiles WHERE id = ?1", &[&id], |row| {
+                row.get::<_, i64>(0)
+            })?
+            .is_some())
+    }
+
     pub fn find_active_id(&self) -> Result<Option<String>, String> {
         self.db
             .query_one("SELECT id FROM profiles WHERE is_active = 1", &[], |row| {
@@ -213,6 +251,28 @@ impl<'a> ProfileRepository<'a> {
                 .optional().map_err(|e| e.to_string())?;
             if exists.is_none() {
                 return Ok(ProfileUpdateResult::NotFound);
+            }
+            for group_id in update.tool_group_ids.unwrap_or_default() {
+                let exists = conn.query_row(
+                    "SELECT 1 FROM tool_groups WHERE id = ?1",
+                    [group_id],
+                    |row| row.get::<_, i64>(0),
+                ).optional().map_err(|error| error.to_string())?;
+                if exists.is_none() {
+                    return Ok(ProfileUpdateResult::ToolGroupNotFound(group_id.clone()));
+                }
+            }
+            for tool in update.manual_tools.unwrap_or_default() {
+                let exists = conn.query_row(
+                    "SELECT 1 FROM tool_discoveries WHERE server_id = ?1 AND tool_name = ?2",
+                    rusqlite::params![&tool.server_id, &tool.tool_name],
+                    |row| row.get::<_, i64>(0),
+                ).optional().map_err(|error| error.to_string())?;
+                if exists.is_none() {
+                    return Ok(ProfileUpdateResult::ToolNotFound(format!(
+                        "{}:{}", tool.server_id, tool.tool_name
+                    )));
+                }
             }
             let mut pins_by_server = std::collections::BTreeMap::<String, Vec<String>>::new();
             for pin in update.initial_pins.unwrap_or_default() {
@@ -245,7 +305,7 @@ impl<'a> ProfileRepository<'a> {
             if let Some(mode) = update.membership_mode {
                 conn.execute(
                     "UPDATE profiles SET membership_mode = ?2, updated_at = ?3 WHERE id = ?1",
-                    rusqlite::params![id, mode, chrono::Utc::now().to_rfc3339()],
+                    rusqlite::params![id, mode.as_str(), chrono::Utc::now().to_rfc3339()],
                 ).map_err(|e| e.to_string())?;
             }
             if let Some(group_ids) = update.tool_group_ids {

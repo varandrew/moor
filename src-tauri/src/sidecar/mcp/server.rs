@@ -67,7 +67,14 @@ async fn handle_tools_list(
         .await
     {
         Ok(exposure) => exposure,
-        Err(error) => return jsonrpc::make_error(id, jsonrpc::INTERNAL_ERROR, &error.to_string()),
+        Err(error) => {
+            let code = if matches!(&error, ToolCallError::ProfileNotFound(_)) {
+                jsonrpc::INVALID_PARAMS
+            } else {
+                jsonrpc::INTERNAL_ERROR
+            };
+            return jsonrpc::make_error(id, code, &error.to_string());
+        }
     };
     let catalog = exposure.listed_tools();
     let mut tools: Vec<serde_json::Value> = catalog
@@ -168,7 +175,12 @@ async fn handle_tools_call(
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(error) => {
-                return jsonrpc::make_error(id, jsonrpc::INTERNAL_ERROR, &error.to_string())
+                let code = if matches!(&error, ToolCallError::ProfileNotFound(_)) {
+                    jsonrpc::INVALID_PARAMS
+                } else {
+                    jsonrpc::INTERNAL_ERROR
+                };
+                return jsonrpc::make_error(id, code, &error.to_string());
             }
         };
         return jsonrpc::make_response(
@@ -240,6 +252,9 @@ async fn call_and_map(
     };
     match result {
         Ok(result) => jsonrpc::make_response(id, result),
+        Err(ToolCallError::ProfileNotFound(err)) => {
+            jsonrpc::make_error(id, jsonrpc::INVALID_PARAMS, &err)
+        }
         Err(ToolCallError::InvalidTool(err)) => {
             jsonrpc::make_error(id, jsonrpc::INVALID_PARAMS, &err)
         }
