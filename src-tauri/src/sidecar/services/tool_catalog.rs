@@ -1,4 +1,6 @@
-use crate::sidecar::db::profile_repo::ProfileRepository;
+use crate::sidecar::db::profile_repo::{
+    MembershipMode, ProfileRepository, COMPOSED_CANDIDATES_CTE,
+};
 use crate::sidecar::db::tool_discovery_repo::{
     map_profile_tool, ProfileTool, ToolDiscovery, ToolDiscoveryRepository,
 };
@@ -87,27 +89,18 @@ fn load_profile_tools(
         &params,
         |row| row.get::<_, String>(0),
     )?;
-    let candidate_profile = if profile_id.is_some() {
-        "?1"
-    } else {
-        "(SELECT id FROM profiles WHERE is_active = 1)"
-    };
-    let sql = if membership_mode.as_deref() == Some("composed") {
+    let sql = if MembershipMode::from_db(&membership_mode.unwrap_or_default())
+        == MembershipMode::Composed
+    {
         format!(
-            "SELECT p.id AS profile_id, p.exposure_mode, p.risk_policy,
+            "{COMPOSED_CANDIDATES_CTE}
+             SELECT p.id AS profile_id, p.exposure_mode, p.risk_policy,
                     candidate.server_id, COALESCE(ps.enabled, 1) AS enabled,
                     ms.name AS server_name, COALESCE(ps.disabled_tools, '[]') AS disabled_tools,
                     COALESCE(ps.pinned_tools, '[]') AS pinned_tools,
                     td.tool_name, td.description, td.input_schema, td.risk_level
              FROM profiles p
-             LEFT JOIN (
-                 SELECT pt.server_id, pt.tool_name FROM profile_tools pt WHERE pt.profile_id = {candidate_profile}
-                 UNION
-                 SELECT tgi.server_id, tgi.tool_name
-                 FROM profile_groups pg
-                 JOIN tool_group_items tgi ON tgi.group_id = pg.group_id
-                 WHERE pg.profile_id = {candidate_profile}
-             ) candidate ON 1 = 1
+             LEFT JOIN composed_candidates candidate ON candidate.profile_id = p.id
              LEFT JOIN mcp_servers ms ON ms.id = candidate.server_id
              LEFT JOIN tool_discoveries td ON td.server_id = candidate.server_id AND td.tool_name = candidate.tool_name
              LEFT JOIN profile_servers ps ON ps.profile_id = p.id AND ps.server_id = candidate.server_id

@@ -329,15 +329,10 @@ async fn handle_mcp_post(state: Arc<AppState>, req: axum::extract::Request) -> R
                 }
             }
         }
-        let created = match requested_profile_id.clone() {
-            Some(profile_id) => {
-                state
-                    .mcp_sessions
-                    .create_with_profile(Some(profile_id))
-                    .await
-            }
-            None => state.mcp_sessions.create().await,
-        };
+        let created = state
+            .mcp_sessions
+            .create_with_profile(requested_profile_id.clone())
+            .await;
         match created {
             Some(id) => Some(id),
             None => {
@@ -358,29 +353,15 @@ async fn handle_mcp_post(state: Arc<AppState>, req: axum::extract::Request) -> R
         None
     };
 
-    let response = match session_profile_id.as_deref() {
-        Some(profile_id) => {
-            crate::sidecar::mcp::server::handle_request_with_profile(
-                id,
-                &method,
-                params,
-                state.clone(),
-                agent_info.as_deref(),
-                Some(profile_id),
-            )
-            .await
-        }
-        None => {
-            crate::sidecar::mcp::server::handle_request(
-                id,
-                &method,
-                params,
-                state.clone(),
-                agent_info.as_deref(),
-            )
-            .await
-        }
-    };
+    let response = crate::sidecar::mcp::server::handle_request_with_profile(
+        id,
+        &method,
+        params,
+        state.clone(),
+        agent_info.as_deref(),
+        session_profile_id.as_deref(),
+    )
+    .await;
 
     build_post_response(response, accepts_sse, new_session_id.as_deref())
 }

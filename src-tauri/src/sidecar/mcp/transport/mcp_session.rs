@@ -36,6 +36,7 @@ impl McpSessionStore {
     }
 
     /// Creates a session; `None` means the store is at capacity.
+    #[cfg(test)]
     pub async fn create(&self) -> Option<String> {
         self.create_with_profile(None).await
     }

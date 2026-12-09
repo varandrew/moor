@@ -2,6 +2,14 @@ use super::Database;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+pub(crate) const COMPOSED_CANDIDATES_CTE: &str = "WITH composed_candidates AS (
+         SELECT profile_id, server_id, tool_name FROM profile_tools
+         UNION
+         SELECT pg.profile_id, tgi.server_id, tgi.tool_name
+         FROM profile_groups pg
+         JOIN tool_group_items tgi ON tgi.group_id = pg.group_id
+     )";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MembershipMode {
@@ -524,30 +532,23 @@ impl<'a> ProfileRepository<'a> {
     }
 
     pub fn find_required_profile_server_ids(&self) -> Result<Vec<String>, String> {
-        self.db.query_all(
-            "SELECT DISTINCT server_id FROM (
+        let sql = format!(
+            "{COMPOSED_CANDIDATES_CTE}
+             SELECT DISTINCT server_id FROM (
                  SELECT ps.server_id
                  FROM profiles p
                  JOIN profile_servers ps ON ps.profile_id = p.id
                  WHERE p.membership_mode = 'legacy' AND ps.enabled = 1
                  UNION
-                 SELECT pt.server_id
+                 SELECT candidate.server_id
                  FROM profiles p
-                 JOIN profile_tools pt ON pt.profile_id = p.id
-                 LEFT JOIN profile_servers ps ON ps.profile_id = p.id AND ps.server_id = pt.server_id
-                 WHERE p.membership_mode = 'composed' AND COALESCE(ps.enabled, 1) = 1
-                 UNION
-                 SELECT tgi.server_id
-                 FROM profiles p
-                 JOIN profile_groups pg ON pg.profile_id = p.id
-                 JOIN tool_group_items tgi ON tgi.group_id = pg.group_id
-                 LEFT JOIN profile_servers ps ON ps.profile_id = p.id AND ps.server_id = tgi.server_id
+                 JOIN composed_candidates candidate ON candidate.profile_id = p.id
+                 LEFT JOIN profile_servers ps ON ps.profile_id = p.id AND ps.server_id = candidate.server_id
                  WHERE p.membership_mode = 'composed' AND COALESCE(ps.enabled, 1) = 1
              )
-             ORDER BY server_id",
-            &[],
-            |row| row.get(0),
-        )
+             ORDER BY server_id"
+        );
+        self.db.query_all(&sql, &[], |row| row.get(0))
     }
 
     #[cfg(test)]

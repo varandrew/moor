@@ -14,6 +14,7 @@ pub const CALL_TOOL_NAME: &str = "moor_call_tool";
 /// Handle an incoming MCP JSON-RPC request and produce a response.
 /// This implements the MCP Gateway: aggregates tools from all running servers
 /// and routes tool calls to the correct server.
+#[cfg(test)]
 pub async fn handle_request(
     id: jsonrpc::Id,
     method: &str,
@@ -151,27 +152,14 @@ async fn handle_tools_call(
         .unwrap_or_else(|| json!({}));
 
     if tool_name == SEARCH_TOOL_NAME {
-        let outcome = match profile_id {
-            Some(profile_id) => {
-                crate::sidecar::services::tool_search::search_with_profile(
-                    &state.server_manager,
-                    &state.db,
-                    &arguments,
-                    agent_info,
-                    Some(profile_id),
-                )
-                .await
-            }
-            None => {
-                crate::sidecar::services::tool_search::search(
-                    &state.server_manager,
-                    &state.db,
-                    &arguments,
-                    agent_info,
-                )
-                .await
-            }
-        };
+        let outcome = crate::sidecar::services::tool_search::search_with_profile(
+            &state.server_manager,
+            &state.db,
+            &arguments,
+            agent_info,
+            profile_id,
+        )
+        .await;
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(error) => {

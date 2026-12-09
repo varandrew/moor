@@ -23,15 +23,6 @@ pub struct SearchOutcome {
 ///
 /// 请求 Profile 只在这里读一次：检索池与审计行使用同一个归属，
 /// 调用途中切 Profile 不会把这次检索记到新 Profile 上。
-pub async fn search(
-    manager: &ServerManager,
-    db: &Database,
-    params: &Value,
-    agent_info: Option<&str>,
-) -> Result<SearchOutcome, ToolCallError> {
-    search_with_profile(manager, db, params, agent_info, None).await
-}
-
 pub async fn search_with_profile(
     manager: &ServerManager,
     db: &Database,
