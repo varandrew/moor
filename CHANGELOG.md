@@ -1,5 +1,15 @@
 # moor
 
+## 0.9.3
+
+### Patch Changes
+
+- Add reusable tool groups and composed profiles, and bind MCP sessions to their profile tool lists.
+  - Automatically start servers required by legacy and composed profiles.
+  - Preserve audit logs on profile deletion and validate profile composition references.
+  - Accept newer MCP protocol versions during handshake and strengthen session negotiation.
+  - Send a User-Agent header during OAuth discovery, registration, and token operations for TradingView compatibility.
+
 ## 0.9.2
 
 ### Patch Changes
