@@ -33,6 +33,12 @@ pub fn public_server_start_error_message(error: &RequestError) -> String {
             summary.chars().take(4096).collect::<String>()
         );
     }
+    // 401 是可操作的授权状态而非启动故障，首行作为前端可翻译的稳定 key。
+    if error.http_status == Some(401) {
+        return redact_sensitive_stderr_values(&format!(
+            "Authorization required (HTTP 401)\n{diagnostic}"
+        ));
+    }
     if error.kind == RequestErrorKind::Rpc || error.http_status.is_some() {
         return format!("Server failed to start: {diagnostic}");
     }
@@ -87,5 +93,15 @@ mod tests {
         assert!(std::path::Path::new(&resolved).is_absolute());
         assert_eq!(verify_command_available(&resolved, &env).unwrap(), resolved);
         assert!(verify_command_available("moor-missing-command-2183720", &env).is_err());
+    }
+    #[test]
+    fn unauthorized_start_error_names_authorization_instead_of_failure() {
+        let mut error = RequestError::from("HTTP request failed: 401 Unauthorized");
+        error.http_status = Some(401);
+        let public = public_server_start_error_message(&error);
+        assert!(
+            public.starts_with("Authorization required (HTTP 401)\n"),
+            "{public}"
+        );
     }
 }

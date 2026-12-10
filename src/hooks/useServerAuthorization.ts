@@ -41,6 +41,7 @@ export function useServerAuthorization(serverId?: string) {
     );
     if (isTauriRuntime()) await open(started.authorizationUrl);
     else window.open(started.authorizationUrl, "_blank", "noopener,noreferrer");
+    return started.authorizationUrl;
   };
 
   const revoke = async () => {

@@ -418,6 +418,9 @@ impl ServerManager {
             Err(e) => {
                 let public_msg = public_server_start_error_message(&e);
                 let should_persist = {
+                    if e.http_status == Some(401) {
+                        let _ = self.authorization.mark_required(id).await;
+                    }
                     let mut slots = self.slots.lock().await;
                     if let Some(slot) = slots.get_mut(id) {
                         if matches!(slot.status, ServerStatus::Starting)

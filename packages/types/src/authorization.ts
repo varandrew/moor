@@ -14,6 +14,7 @@ export interface ServerAuthorization {
   issuer?: string | null;
   clientId?: string | null;
   scopes: string[];
+  authorizationUrl?: string | null;
 }
 
 export interface AuthorizationClientInput {

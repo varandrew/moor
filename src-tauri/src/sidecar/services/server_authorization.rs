@@ -37,6 +37,7 @@ pub struct AuthorizationSnapshot {
     pub issuer: Option<String>,
     pub client_id: Option<String>,
     pub scopes: Vec<String>,
+    pub authorization_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -319,6 +320,7 @@ struct PendingAttempt {
     scopes: Vec<String>,
     expires_at: chrono::DateTime<Utc>,
     generation: u64,
+    authorization_url: String,
     shutdown: oneshot::Sender<()>,
 }
 
@@ -796,6 +798,26 @@ impl ServerAuthorization {
         Ok(())
     }
 
+    pub async fn mark_required(&self, server_id: &str) -> Result<(), String> {
+        let lifecycle = self.lifecycle(server_id).await;
+        let guard = lifecycle.lock().await;
+        if guard.disabled || guard.deleting {
+            return Ok(());
+        }
+        let mut record = self
+            .load(server_id)?
+            .unwrap_or_else(AuthorizationRecord::required);
+        if record.status == "required" {
+            return Ok(());
+        }
+        record.status = "required".into();
+        record.set_error(None);
+        self.save(server_id, &record)?;
+        drop(guard);
+        self.emit_snapshot(server_id).await?;
+        Ok(())
+    }
+
     pub async fn credential_provider(
         &self,
         server_id: &str,
@@ -867,11 +889,12 @@ impl ServerAuthorization {
         }
         let attempts = self.attempts.lock().await;
         let record = self.load(server_id)?;
-        let authorizing = attempts
+        let attempt = attempts
             .values()
-            .any(|attempt| attempt.server_id == server_id)
-            || self.discoveries.lock().await.contains_key(server_id);
-        let snapshot = self.snapshot_with_attempt(server_id, record, authorizing);
+            .find(|attempt| attempt.server_id == server_id);
+        let authorizing =
+            attempt.is_some() || self.discoveries.lock().await.contains_key(server_id);
+        let snapshot = Self::snapshot_with_attempt(server_id, record, attempt, authorizing);
         if has_expired {
             self.event_bus.emit(Evt::ServerAuthorization {
                 snapshot: snapshot.clone(),
@@ -879,11 +902,10 @@ impl ServerAuthorization {
         }
         Ok(snapshot)
     }
-
     fn snapshot_with_attempt(
-        &self,
         server_id: &str,
         record: Option<AuthorizationRecord>,
+        attempt: Option<&PendingAttempt>,
         authorizing: bool,
     ) -> AuthorizationSnapshot {
         let can_revoke = authorizing
@@ -921,6 +943,7 @@ impl ServerAuthorization {
             issuer: record.issuer,
             client_id: record.client_id,
             scopes: record.scopes,
+            authorization_url: attempt.map(|attempt| attempt.authorization_url.clone()),
         }
     }
 
@@ -1129,6 +1152,23 @@ impl ServerAuthorization {
         let code_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes()));
         let expires_at = Utc::now() + ChronoDuration::seconds(ATTEMPT_TTL_SECONDS);
         let (shutdown, stopped) = oneshot::channel();
+        // 先构造链接再登记 attempt，快照才能在同一次 emit 中携带它。
+        let mut authorization_url = Url::parse(&discovery.metadata.authorization_endpoint)
+            .map_err(|_| "Invalid authorization endpoint")?;
+        authorization_url
+            .query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", &client_id)
+            .append_pair("redirect_uri", &redirect_uri)
+            .append_pair("state", &state)
+            .append_pair("code_challenge", &code_challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("resource", &discovery.resource);
+        if !discovery.scopes.is_empty() {
+            authorization_url
+                .query_pairs_mut()
+                .append_pair("scope", &discovery.scopes.join(" "));
+        }
         {
             let guard = lifecycle.lock().await;
             self.ensure_current(server_id, &discovery.resource, &guard, *generation)?;
@@ -1157,6 +1197,7 @@ impl ServerAuthorization {
                     scopes: discovery.scopes.clone(),
                     expires_at,
                     generation: *generation,
+                    authorization_url: authorization_url.to_string(),
                     shutdown,
                 },
             );
@@ -1175,22 +1216,6 @@ impl ServerAuthorization {
                 })
                 .await;
         });
-        let mut authorization_url = Url::parse(&discovery.metadata.authorization_endpoint)
-            .map_err(|_| "Invalid authorization endpoint")?;
-        authorization_url
-            .query_pairs_mut()
-            .append_pair("response_type", "code")
-            .append_pair("client_id", &client_id)
-            .append_pair("redirect_uri", &redirect_uri)
-            .append_pair("state", &state)
-            .append_pair("code_challenge", &code_challenge)
-            .append_pair("code_challenge_method", "S256")
-            .append_pair("resource", &discovery.resource);
-        if !discovery.scopes.is_empty() {
-            authorization_url
-                .query_pairs_mut()
-                .append_pair("scope", &discovery.scopes.join(" "));
-        }
         Ok(serde_json::json!({
             "authorizationUrl": authorization_url.to_string(),
             "expiresAt": expires_at.to_rfc3339(),
@@ -1826,4 +1851,40 @@ fn refresh_token_ref(server_id: &str) -> String {
 
 fn client_secret_ref(server_id: &str) -> String {
     format!("server:{server_id}:oauth:client-secret")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_attempt_exposes_authorization_url() {
+        let (shutdown, _stopped) = oneshot::channel();
+        let attempt = PendingAttempt {
+            server_id: "srv".into(),
+            redirect_uri: "http://127.0.0.1:1/oauth/callback".into(),
+            code_verifier: "verifier".into(),
+            client_id: "client".into(),
+            client_secret: None,
+            token_endpoint: "https://as.example/token".into(),
+            revocation_endpoint: None,
+            expected_issuer: "https://as.example".into(),
+            issuer_parameter_required: false,
+            resource: "https://mcp.example/mcp".into(),
+            scopes: Vec::new(),
+            expires_at: Utc::now(),
+            generation: 1,
+            authorization_url: "https://as.example/authorize?state=s".into(),
+            shutdown,
+        };
+        let pending = ServerAuthorization::snapshot_with_attempt("srv", None, Some(&attempt), true);
+        assert_eq!(pending.state, "authorizing");
+        assert_eq!(
+            pending.authorization_url.as_deref(),
+            Some("https://as.example/authorize?state=s")
+        );
+        let idle = ServerAuthorization::snapshot_with_attempt("srv", None, None, false);
+        assert_eq!(idle.state, "not_required");
+        assert_eq!(idle.authorization_url, None);
+    }
 }

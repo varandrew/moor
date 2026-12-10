@@ -2,15 +2,18 @@ import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   appendServerList,
+  AUTHORIZATION_REQUIRED_ERROR,
   failedTransition,
   mergeServerStatusDetail,
   mergeServerStatusEvent,
   optimisticTransition,
   removeServerList,
+  requiresAuthorization,
   resolveDisplayStatus,
   syncUpdatedServerCaches,
   type ServerStateItem,
 } from "./server-status";
+import { translateText } from "@/lib/messages";
 import type { Server } from "@moor/types";
 
 const server = (overrides: Partial<ServerStateItem> = {}): ServerStateItem => ({
@@ -18,6 +21,17 @@ const server = (overrides: Partial<ServerStateItem> = {}): ServerStateItem => ({
   status: "stopped",
   errorMessage: null,
   ...overrides,
+});
+
+describe("requiresAuthorization", () => {
+  it("matches only the authorization-required start error and stays tied to its translation", () => {
+    expect(requiresAuthorization(`${AUTHORIZATION_REQUIRED_ERROR}\nHTTP 401: Unauthorized`)).toBe(
+      true,
+    );
+    expect(requiresAuthorization("Server failed to start: HTTP 401")).toBe(false);
+    expect(requiresAuthorization(null)).toBe(false);
+    expect(translateText("zh-CN", AUTHORIZATION_REQUIRED_ERROR)).toBe("需要授权（HTTP 401）");
+  });
 });
 
 const storedServer = (overrides: Partial<Server> = {}): Server => ({

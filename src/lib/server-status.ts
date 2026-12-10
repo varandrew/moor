@@ -42,6 +42,13 @@ export function resolveDisplayStatus(
   };
 }
 
+// 与后端 public_server_start_error_message 对 401 输出的首行保持一致。
+export const AUTHORIZATION_REQUIRED_ERROR = "Authorization required (HTTP 401)";
+
+export function requiresAuthorization(errorMessage?: string | null): boolean {
+  return errorMessage?.split("\n")[0] === AUTHORIZATION_REQUIRED_ERROR;
+}
+
 // 启停乐观态：list/detail 双通道共用同一推导
 export function optimisticTransition(action: ServerAction): ServerPatches {
   if (action === "starting") {

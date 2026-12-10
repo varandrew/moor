@@ -7,6 +7,12 @@ import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { ErrorBanner } from "@/components/shared/ErrorBanner";
 import { OpenLogButton } from "@/components/servers/OpenLogButton";
+import { useServerAuthorization } from "@/hooks/useServerAuthorization";
+import {
+  AuthorizationButton,
+  AuthorizationLinkButton,
+  authorizationNotice,
+} from "@/components/servers/ServerAuthorization";
 import {
   AlertTriangle,
   Loader2,
@@ -19,7 +25,11 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import type { Server } from "@moor/types";
-import { resolveDisplayStatus, type ServerAction } from "@/lib/server-status";
+import {
+  requiresAuthorization,
+  resolveDisplayStatus,
+  type ServerAction,
+} from "@/lib/server-status";
 import { useLockedMutation } from "@/hooks/useLockedMutation";
 import { cn, getErrorMessage } from "@/lib/utils";
 
@@ -291,6 +301,66 @@ function RemoveFeedbackRow({
   );
 }
 
+// 授权类故障给出就地可操作的入口，其余错误保持原始诊断展示。
+export function ServerCardError({ server }: { server: Server }) {
+  const { t, text } = useTranslation();
+  const navigate = useNavigate();
+  const { authorization, start } = useServerAuthorization(server.id);
+  const state = authorization?.state;
+  const [failure, setFailure] = useState<string | null>(null);
+  const mutation = useLockedMutation(
+    async () => {
+      await start(authorization?.clientId ?? undefined);
+    },
+    {
+      onMutate: () => setFailure(null),
+      onError: (error) => setFailure(getErrorMessage(error)),
+    },
+  );
+  if (state === "authorized" && requiresAuthorization(server.errorMessage)) {
+    return <ErrorBanner message="Authorized. Start the server to connect." className="mt-3" />;
+  }
+  if (state !== "required" && state !== "authorizing" && state !== "error") {
+    return (
+      <ErrorBanner
+        message={server.errorMessage ?? ""}
+        variant="mono"
+        className="mt-3"
+        action={<OpenLogButton serverId={server.id} />}
+      />
+    );
+  }
+  const waiting = state === "authorizing";
+  return (
+    <ErrorBanner
+      message={failure ? failure : authorizationNotice(state, authorization, text)}
+      className="mt-3"
+      action={
+        <div className="flex gap-2">
+          {failure ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate(`/servers/${encodeURIComponent(server.id)}`)}
+            >
+              {t("Server details")}
+            </Button>
+          ) : waiting ? (
+            <AuthorizationLinkButton url={authorization?.authorizationUrl} />
+          ) : (
+            <AuthorizationButton
+              state={state}
+              pending={mutation.pending}
+              onClick={() => void mutation.mutate()}
+            />
+          )}
+          <OpenLogButton serverId={server.id} />
+        </div>
+      }
+    />
+  );
+}
+
 export function ServerCard({
   server,
   health,
@@ -376,14 +446,7 @@ export function ServerCard({
               onConfirm={() => void handleRemove()}
             />
           )}
-          {isError && server.errorMessage && (
-            <ErrorBanner
-              message={server.errorMessage}
-              variant="mono"
-              className="mt-3"
-              action={<OpenLogButton serverId={server.id} />}
-            />
-          )}
+          {isError && server.errorMessage && <ServerCardError server={server} />}
         </div>
       </CardContent>
     </Card>

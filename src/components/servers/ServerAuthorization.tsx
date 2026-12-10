@@ -1,5 +1,9 @@
 import { useState } from "react";
-import type { AuthorizationClientInput, AuthorizationState } from "@moor/types";
+import type {
+  AuthorizationClientInput,
+  AuthorizationState,
+  ServerAuthorization as ServerAuthorizationSnapshot,
+} from "@moor/types";
 import { useServerAuthorization } from "@/hooks/useServerAuthorization";
 import { useLockedMutation } from "@/hooks/useLockedMutation";
 import { useTranslation } from "@/contexts/LocaleContext";
@@ -10,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ErrorBanner } from "@/components/shared/ErrorBanner";
+import { CopyButton } from "@/components/shared/CopyButton";
 
 const labels: Record<AuthorizationState, string> = {
   not_required: "Not configured",
@@ -62,6 +67,28 @@ export function RevocationButton({ pending, onClick }: { pending: boolean; onCli
   );
 }
 
+export function AuthorizationLinkButton({ url }: { url?: string | null }) {
+  const { t } = useTranslation();
+  if (!url) return null;
+  return <CopyButton text={url} label={t("Copy authorization link")} />;
+}
+
+// 卡片与详情页共用的授权状态文案；失败态优先给出可本地化的失败原因。
+export function authorizationNotice(
+  state: AuthorizationState,
+  authorization: Pick<ServerAuthorizationSnapshot, "errorCode" | "errorMessage"> | undefined,
+  text: (key: string) => string,
+): string {
+  if (state === "error") {
+    const errorCode = authorization?.errorCode;
+    if (errorCode && Object.prototype.hasOwnProperty.call(messages, errorCode)) {
+      return text(errorCode);
+    }
+    return authorization?.errorMessage || text(labels.error);
+  }
+  return text(labels[state]);
+}
+
 export class AuthorizationClientError extends Error {
   cause?: unknown;
 
@@ -80,7 +107,7 @@ export async function authorizeServer({
   clientId: string;
   clientSecret: string;
   registerClient: (input: AuthorizationClientInput) => Promise<unknown>;
-  start: (clientId: string) => Promise<void>;
+  start: (clientId: string) => Promise<unknown>;
 }) {
   const id = clientId.trim();
   if (id) {
@@ -180,6 +207,9 @@ export function ServerAuthorization({ serverId }: { serverId: string }) {
             pending={mutation.pending}
             onClick={() => void mutation.mutate()}
           />
+          {state === "authorizing" && (
+            <AuthorizationLinkButton url={authorization?.authorizationUrl} />
+          )}
         </div>
       </div>
       {warning && <p className="text-xs text-[var(--fg-45)]">{text(warning)}</p>}
@@ -199,7 +229,8 @@ export function AuthorizationErrorBanner({
   errorMessage?: string | null;
 }) {
   const { text } = useTranslation();
-  const hasTranslation = errorCode && Object.prototype.hasOwnProperty.call(messages, errorCode);
-  const message = hasTranslation ? text(errorCode) : errorMessage;
+  const message = errorCode
+    ? authorizationNotice("error", { errorCode, errorMessage }, text)
+    : errorMessage;
   return message ? <ErrorBanner message={message} /> : null;
 }
