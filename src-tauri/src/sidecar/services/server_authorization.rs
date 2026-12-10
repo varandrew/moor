@@ -355,7 +355,10 @@ impl ServerAuthorization {
             db,
             event_bus,
             store,
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .user_agent(concat!("Moor/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .expect("OAuth HTTP client must build"),
             attempts: Arc::new(Mutex::new(HashMap::new())),
             discoveries: Arc::new(Mutex::new(HashMap::new())),
             lifecycles: Arc::new(Mutex::new(HashMap::new())),

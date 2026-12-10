@@ -2151,6 +2151,13 @@ mod tests {
                     axum::routing::get(move |headers: HeaderMap| {
                         let issuer = metadata_issuer.lock().unwrap().clone();
                         async move {
+                            if headers
+                                .get("user-agent")
+                                .and_then(|value| value.to_str().ok())
+                                != Some(concat!("Moor/", env!("CARGO_PKG_VERSION")))
+                            {
+                                return StatusCode::FORBIDDEN.into_response();
+                            }
                             let base = format!(
                                 "http://{}",
                                 headers.get("host").unwrap().to_str().unwrap()
@@ -2163,26 +2170,43 @@ mod tests {
                                 "code_challenge_methods_supported": ["S256"],
                                 "authorization_response_iss_parameter_supported": true
                             }))
+                            .into_response()
                         }
                     }),
                 )
                 .route(
                     "/register",
-                    post(|| async {
+                    post(|headers: HeaderMap| async move {
+                        if headers
+                            .get("user-agent")
+                            .and_then(|value| value.to_str().ok())
+                            != Some(concat!("Moor/", env!("CARGO_PKG_VERSION")))
+                        {
+                            return StatusCode::FORBIDDEN.into_response();
+                        }
                         Json(json!({
                             "client_id": "oidc-dynamic-client",
                             "client_secret": "oidc-dynamic-secret"
                         }))
+                        .into_response()
                     }),
                 )
                 .route(
                     "/token",
-                    post(|| async {
+                    post(|headers: HeaderMap| async move {
+                        if headers
+                            .get("user-agent")
+                            .and_then(|value| value.to_str().ok())
+                            != Some(concat!("Moor/", env!("CARGO_PKG_VERSION")))
+                        {
+                            return StatusCode::FORBIDDEN.into_response();
+                        }
                         Json(json!({
                             "access_token": "oidc-access-token",
                             "token_type": "Bearer",
                             "expires_in": 3600
                         }))
+                        .into_response()
                     }),
                 );
             let (as_addr, as_server) = spawn_router(authorization_server).await;
