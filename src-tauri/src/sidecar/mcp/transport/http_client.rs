@@ -717,10 +717,29 @@ fn take_sse_event(buffer: &mut String) -> Option<SseEvent> {
 }
 
 fn find_sse_event_boundary(buffer: &str) -> Option<(usize, usize)> {
-    [("\r\n\r\n", 4), ("\n\n", 2)]
-        .into_iter()
-        .filter_map(|(delimiter, len)| buffer.find(delimiter).map(|index| (index, len)))
-        .min_by_key(|(index, _)| *index)
+    let bytes = buffer.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let first_len = match bytes[index] {
+            b'\r' if bytes.get(index + 1) == Some(&b'\n') => 2,
+            b'\r' | b'\n' => 1,
+            _ => {
+                index += 1;
+                continue;
+            }
+        };
+        let second = index + first_len;
+        let second_len = match bytes.get(second) {
+            Some(b'\r') if bytes.get(second + 1) == Some(&b'\n') => 2,
+            Some(b'\r') | Some(b'\n') => 1,
+            _ => {
+                index += first_len;
+                continue;
+            }
+        };
+        return Some((index, first_len + second_len));
+    }
+    None
 }
 
 fn parse_sse_event(raw: &str) -> Option<SseEvent> {
@@ -990,6 +1009,36 @@ mod tests {
 
         assert_eq!(event.event.as_deref(), Some("endpoint"));
         assert_eq!(event.data, "/messages");
+        assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn sse_parser_accepts_mixed_line_end_boundaries() {
+        for delimiter in [
+            "\r\n\r\n", "\r\n\n", "\r\n\r", "\n\r\n", "\n\n", "\n\r", "\r\r\n", "\r\r",
+        ] {
+            let mut buffer = format!(
+                "event: message\r\ndata: first{delimiter}event: message\r\ndata: second{delimiter}"
+            );
+
+            let first = take_sse_event(&mut buffer).expect("first event should parse");
+            let second = take_sse_event(&mut buffer).expect("second event should parse");
+
+            assert_eq!(first.data, "first");
+            assert_eq!(second.data, "second");
+            assert!(buffer.is_empty());
+        }
+    }
+
+    #[test]
+    fn sse_parser_waits_for_split_mixed_boundary() {
+        let mut buffer = "event: message\r\ndata: payload\n".to_string();
+        assert!(take_sse_event(&mut buffer).is_none());
+
+        buffer.push_str("\r\n");
+        let event = take_sse_event(&mut buffer).expect("split boundary should parse");
+
+        assert_eq!(event.data, "payload");
         assert!(buffer.is_empty());
     }
 
