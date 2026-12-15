@@ -4,11 +4,11 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem},
     tray::TrayIconBuilder,
     Manager, RunEvent, State,
 };
@@ -57,6 +57,29 @@ struct MoorInner {
     db: Arc<sidecar::db::Database>,
     minimize_to_tray: AtomicBool,
     hide_dock_icon_on_close: AtomicBool,
+    lightweight_mode: AtomicBool,
+    window_restore_in_progress: AtomicBool,
+    tray_locale: Mutex<String>,
+}
+
+impl MoorInner {
+    fn new(
+        port: u16,
+        api_token: String,
+        db: Arc<sidecar::db::Database>,
+        settings: &sidecar::services::settings::Settings,
+    ) -> Self {
+        Self {
+            port,
+            api_token,
+            db,
+            minimize_to_tray: AtomicBool::new(settings.general.minimize_to_tray_on_close),
+            hide_dock_icon_on_close: AtomicBool::new(settings.general.hide_dock_icon_on_close),
+            lightweight_mode: AtomicBool::new(false),
+            window_restore_in_progress: AtomicBool::new(false),
+            tray_locale: Mutex::new(settings.appearance.locale.clone()),
+        }
+    }
 }
 
 impl MoorState {
@@ -84,6 +107,48 @@ impl MoorState {
         self.inner
             .hide_dock_icon_on_close
             .store(value, Ordering::SeqCst);
+    }
+
+    fn get_lightweight_mode(&self) -> bool {
+        self.inner.lightweight_mode.load(Ordering::SeqCst)
+    }
+
+    fn set_lightweight_mode(&self, value: bool) {
+        self.inner.lightweight_mode.store(value, Ordering::SeqCst);
+    }
+
+    fn try_start_window_restore(&self) -> bool {
+        self.inner
+            .window_restore_in_progress
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    fn finish_window_restore(&self) {
+        self.inner
+            .window_restore_in_progress
+            .store(false, Ordering::SeqCst);
+    }
+
+    fn should_prevent_automatic_exit(&self) -> bool {
+        self.get_lightweight_mode() || self.inner.window_restore_in_progress.load(Ordering::SeqCst)
+    }
+
+    fn get_tray_locale(&self) -> String {
+        self.inner
+            .tray_locale
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn set_tray_locale(&self, value: &str) {
+        let mut locale = self
+            .inner
+            .tray_locale
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *locale = value.to_string();
     }
 }
 
@@ -150,13 +215,89 @@ fn apply_autostart_setting(app: &tauri::AppHandle, enabled: bool) -> Result<(), 
     }
 }
 
+fn set_lightweight_mode(app: &tauri::AppHandle, value: bool) {
+    app.state::<MoorState>().set_lightweight_mode(value);
+    refresh_tray_menu(app);
+}
+
 fn show_main_window(app: &tauri::AppHandle) {
     #[cfg(target_os = "macos")]
     let _ = app.set_dock_visibility(true);
 
+    let state = app.state::<MoorState>();
+    set_lightweight_mode(app, false);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.set_focus();
+        return;
+    }
+
+    if !state.try_start_window_restore() {
+        return;
+    }
+
+    let app = app.clone();
+    // Windows 在同步菜单事件处理器中直接建窗可能死锁。
+    std::thread::spawn(move || {
+        let result = app
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|config| config.label == "main")
+            .cloned()
+            .ok_or_else(|| "Main window config missing".to_string())
+            .and_then(|config| {
+                tauri::WebviewWindowBuilder::from_config(&app, &config)
+                    .map_err(|error| error.to_string())?
+                    .build()
+                    .map_err(|error| error.to_string())
+            });
+        let state = app.state::<MoorState>();
+        match result {
+            Ok(window) => {
+                if state.get_lightweight_mode() {
+                    if let Err(error) = window.destroy() {
+                        eprintln!("Failed to destroy restored window: {error}");
+                    }
+                } else {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            Err(error) => {
+                eprintln!("Failed to restore main window: {error}");
+                set_lightweight_mode(&app, true);
+            }
+        }
+        state.finish_window_restore();
+    });
+}
+
+fn enter_lightweight_mode(app: &tauri::AppHandle) {
+    let state = app.state::<MoorState>();
+    set_lightweight_mode(app, true);
+    if let Some(window) = app.get_webview_window("main") {
+        if let Err(error) = window.destroy() {
+            eprintln!("Failed to enter lightweight mode: {error}");
+            set_lightweight_mode(app, false);
+            return;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if state.get_hide_dock_icon_on_close() {
+        let _ = app.set_dock_visibility(false);
+    }
+}
+
+fn refresh_tray_menu(app: &tauri::AppHandle) {
+    let locale = app.state::<MoorState>().get_tray_locale();
+    let Some(tray) = app.tray_by_id("moor-tray") else {
+        return;
+    };
+    let result = localized_tray_menu(app, &locale).and_then(|menu| tray.set_menu(Some(menu)));
+    if let Err(error) = result {
+        eprintln!("Failed to refresh tray menu: {error}");
     }
 }
 
@@ -184,12 +325,13 @@ fn sync_runtime_settings(
             return Err("Invalid locale".to_string());
         }
         let title = localized_app_title(locale == "zh-CN");
+        state.set_tray_locale(&locale);
         if let Some(window) = app.get_webview_window("main") {
             window.set_title(title).map_err(|error| error.to_string())?;
         }
         if let Some(tray) = app.tray_by_id("moor-tray") {
             tray.set_menu(Some(
-                localized_tray_menu(&app, locale == "zh-CN").map_err(|error| error.to_string())?,
+                localized_tray_menu(&app, &locale).map_err(|error| error.to_string())?,
             ))
             .map_err(|error| error.to_string())?;
             tray.set_tooltip(Some(title))
@@ -207,15 +349,23 @@ fn localized_app_title(chinese: bool) -> &'static str {
     }
 }
 
-fn localized_tray_menu(app: &tauri::AppHandle, chinese: bool) -> tauri::Result<Menu<tauri::Wry>> {
-    let (show_label, quit_label) = if chinese {
-        ("显示窗口", "退出 Moor")
+fn localized_tray_menu(app: &tauri::AppHandle, locale: &str) -> tauri::Result<Menu<tauri::Wry>> {
+    let (show_label, lightweight_label, quit_label) = if locale == "zh-CN" {
+        ("显示窗口", "轻量模式", "退出 Moor")
     } else {
-        ("Show Window", "Quit Moor")
+        ("Show Window", "Lightweight Mode", "Quit Moor")
     };
     let show = MenuItem::with_id(app, "show", show_label, true, None::<&str>)?;
+    let lightweight = CheckMenuItem::with_id(
+        app,
+        "lightweight",
+        lightweight_label,
+        true,
+        app.state::<MoorState>().get_lightweight_mode(),
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
-    Menu::with_items(app, &[&show, &quit])
+    Menu::with_items(app, &[&show, &lightweight, &quit])
 }
 
 #[tauri::command]
@@ -380,13 +530,7 @@ pub fn run() {
             ));
 
             let state = MoorState {
-                inner: Arc::new(MoorInner {
-                    port,
-                    api_token,
-                    db: db_arc.clone(),
-                    minimize_to_tray: AtomicBool::new(minimize_to_tray),
-                    hide_dock_icon_on_close: AtomicBool::new(hide_dock_icon_on_close),
-                }),
+                inner: Arc::new(MoorInner::new(port, api_token, db_arc.clone(), &settings)),
             };
             app.manage(state);
 
@@ -413,7 +557,7 @@ pub fn run() {
             let _ = apply_autostart_setting(app.handle(), auto_start);
 
             // Tray menu
-            let menu = localized_tray_menu(app.handle(), settings.appearance.locale == "zh-CN")?;
+            let menu = localized_tray_menu(app.handle(), &settings.appearance.locale)?;
             let _tray = {
                 let builder = TrayIconBuilder::with_id("moor-tray")
                     .menu(&menu)
@@ -425,6 +569,13 @@ pub fn run() {
                         }
                         "show" => {
                             show_main_window(app);
+                        }
+                        "lightweight" => {
+                            if app.state::<MoorState>().get_lightweight_mode() {
+                                show_main_window(app);
+                            } else {
+                                enter_lightweight_mode(app);
+                            }
                         }
                         _ => {}
                     });
@@ -457,8 +608,17 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| match event {
-            RunEvent::Exit | RunEvent::ExitRequested { .. } => {
+            RunEvent::Exit => {
                 // Server will be dropped automatically when the process exits
+            }
+            RunEvent::ExitRequested { code, api, .. } => {
+                if code.is_none()
+                    && app_handle
+                        .state::<MoorState>()
+                        .should_prevent_automatic_exit()
+                {
+                    api.prevent_exit();
+                }
             }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen {
@@ -519,16 +679,15 @@ mod tests {
     #[test]
     fn updates_minimize_to_tray_runtime_state() {
         let state = MoorState {
-            inner: Arc::new(MoorInner {
-                port: 9223,
-                api_token: "token".to_string(),
-                db: Arc::new(
+            inner: Arc::new(MoorInner::new(
+                9223,
+                "token".to_string(),
+                Arc::new(
                     sidecar::db::Database::open(std::path::Path::new(":memory:"))
                         .expect("failed to open temp db"),
                 ),
-                minimize_to_tray: AtomicBool::new(true),
-                hide_dock_icon_on_close: AtomicBool::new(false),
-            }),
+                &sidecar::services::settings::default_settings(),
+            )),
         };
         state.set_minimize_to_tray(false);
         assert!(!state.get_minimize_to_tray());
@@ -560,13 +719,12 @@ mod tests {
         .expect("settings update should succeed");
 
         let state = MoorState {
-            inner: Arc::new(MoorInner {
-                port: 9223,
-                api_token: "token".to_string(),
-                db: Arc::new(db),
-                minimize_to_tray: AtomicBool::new(true),
-                hide_dock_icon_on_close: AtomicBool::new(false),
-            }),
+            inner: Arc::new(MoorInner::new(
+                9223,
+                "token".to_string(),
+                Arc::new(db),
+                &sidecar::services::settings::default_settings(),
+            )),
         };
 
         sync_runtime_settings_from_db(&state, state.inner.db.as_ref())

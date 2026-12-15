@@ -217,6 +217,8 @@ Filter by time range, server, or tool. View aggregate statistics on the Dashboar
 
 By default, closing the window hides Moor in the macOS menu bar or Windows system tray while the gateway keeps running. Disable **Minimize to Tray on Close** in Settings to quit on window close, or use **Quit Moor** in the tray menu. Quitting stops the gateway.
 
+Enable **Lightweight Mode** in the tray menu to destroy the main window and release its WebView resources while the gateway and MCP servers continue running. Click **Show Window** or disable Lightweight Mode to recreate the window. The frontend reloads after restoration, so unsaved page state is discarded; the mode lasts for the current app run only.
+
 ### Real-Time Status
 
 Server status changes and Profile switches are pushed to the UI via SSE. No refresh needed.
