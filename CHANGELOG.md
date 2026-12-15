@@ -1,5 +1,11 @@
 # moor
 
+## 0.9.6
+
+### Patch Changes
+
+- 7ba9150: Add a tray Lightweight Mode that destroys the main WebView to release resources while keeping the gateway and MCP servers running. Restore the window through Show Window or by disabling the mode; the setting lasts only for the current app run.
+
 ## 0.9.5
 
 ### Patch Changes
