@@ -106,6 +106,19 @@ Moor 可以自动检测你已为 Claude Code、Claude Desktop、Codex、OpenCode
 
 你也可以通过 **Import JSON** 粘贴 JSON MCP 配置。Moor 支持导入 stdio 和 HTTP/SSE Server，对于不支持的条目（例如 OpenAPI 配置）会报告但不会保存。
 
+例如，可直接导入免鉴权的公开 Streamable HTTP 服务器（[Health Vietnam](https://github.com/healthvietnam/healthvietnam.com)，只读医学参考与临床计算器，请勿发送可识别个人身份的健康数据）：
+
+```json
+{
+  "mcpServers": {
+    "health-vietnam": {
+      "type": "http",
+      "url": "https://healthvietnam.com/mcp"
+    }
+  }
+}
+```
+
 在 **Servers** 页面启动导入的 Server，Moor 才能发现其工具。Profile 中的 Server 开关控制工具曝光，不会启动 Server。
 
 ### 创建 Profile

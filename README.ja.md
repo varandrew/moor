@@ -110,6 +110,19 @@ Moor は、Claude Code、Claude Desktop、Codex、OpenCode、Cursor、Kimi Code�
 
 **Import JSON** を使用して JSON MCP 設定を貼り付けることもできます。Moor は stdio および HTTP/SSE Server をインポートし、OpenAPI 設定などのサポートされていないエントリは保存せずに報告します。
 
+例えば、認証不要の公開 Streamable HTTP サーバー（[Health Vietnam](https://github.com/healthvietnam/healthvietnam.com)、読み取り専用の医療リファレンス・臨床計算ツール — 個人を特定できる医療データは送信しないでください）は次の JSON で試せます：
+
+```json
+{
+  "mcpServers": {
+    "health-vietnam": {
+      "type": "http",
+      "url": "https://healthvietnam.com/mcp"
+    }
+  }
+}
+```
+
 インポートした Server を **Servers** ページで起動すると、Moor がツールを検出します。Profile 内の Server の切り替えはツールの公開を制御するもので、Server を起動する操作ではありません。
 
 ### プロファイルを作成する
