@@ -110,6 +110,19 @@ Moor puede detectar automáticamente los servidores MCP que ya hayas configurado
 
 También puedes pegar una configuración MCP en JSON con **Import JSON**. Moor importa servidores stdio y HTTP/SSE, e informa sobre entradas no soportadas como configuraciones OpenAPI sin guardarlas.
 
+Por ejemplo, puedes probar un servidor público Streamable HTTP sin autenticación ([Health Vietnam](https://github.com/healthvietnam/healthvietnam.com), referencia médica de solo lectura y calculadoras clínicas — no envíes datos personales de pacientes):
+
+```json
+{
+  "mcpServers": {
+    "health-vietnam": {
+      "type": "http",
+      "url": "https://healthvietnam.com/mcp"
+    }
+  }
+}
+```
+
 Inicia los servidores importados desde **Servers** para que Moor descubra sus herramientas. Activar un servidor en un Perfil controla la exposición de herramientas; no inicia el servidor.
 
 ### Crear un Perfil

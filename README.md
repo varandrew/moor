@@ -106,6 +106,19 @@ Moor can automatically detect MCP servers you've already configured for Claude C
 
 You can also paste a JSON MCP configuration with **Import JSON**. Moor imports stdio and HTTP/SSE servers, and reports unsupported entries such as OpenAPI configs without saving them.
 
+For example, to try a zero-auth public Streamable HTTP server ([Health Vietnam](https://github.com/healthvietnam/healthvietnam.com), read-only medical reference & clinical calculators — do not send identifiable patient data):
+
+```json
+{
+  "mcpServers": {
+    "health-vietnam": {
+      "type": "http",
+      "url": "https://healthvietnam.com/mcp"
+    }
+  }
+}
+```
+
 Start the imported servers from **Servers** so Moor can discover their tools. Enabling a server in a Profile controls exposure; it does not start the server.
 
 ### Create a Profile
